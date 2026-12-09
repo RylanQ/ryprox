@@ -23,6 +23,7 @@ done
 [ "$(getent ahostsv4 "login.$BASE" | awk 'NR==1{print $1}')" = "$MYIP" ] || { say "FAIL  DNS for login.$BASE does not point at $MYIP"; exit 1; }
 say "PASS  DNS points at this server"
 
+command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sh > docker-install.log 2>&1; say "installed Docker (exit $?)"; }
 docker rm -f ryprox ryprox-guacd >/dev/null 2>&1; docker volume rm ryprox-data >/dev/null 2>&1
 curl -fsSL https://raw.githubusercontent.com/RylanQ/ryprox/main/install.sh -o install.sh
 stg=--no-staging; [ "$STAGING" = yes ] && stg=--staging

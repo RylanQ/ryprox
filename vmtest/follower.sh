@@ -21,6 +21,7 @@ done
 . ./follow.env
 mkdir -p home && echo "hello from the second server" > home/index.html
 pgrep -f "http.server 9002" >/dev/null || (cd home && nohup python3 -m http.server 9002 --bind 127.0.0.1 >/dev/null 2>&1 &)
+command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sh > docker-install.log 2>&1; say "installed Docker (exit $?)"; }
 docker rm -f ryprox ryprox-connect >/dev/null 2>&1; docker volume rm ryprox-data >/dev/null 2>&1
 curl -fsSL https://raw.githubusercontent.com/RylanQ/ryprox/main/install.sh -o install.sh
 bash install.sh --docker --yes --version edge --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" --no-remote-desktop > install.log 2>&1

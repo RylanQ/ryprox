@@ -185,6 +185,10 @@ CREATE TABLE nodes (
 	last_ip      TEXT    NOT NULL DEFAULT ''
 );
 `,
+	// 6: reset links (an invite that re-creates an existing person's sign-in)
+	`
+ALTER TABLE invites ADD COLUMN reset_user INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

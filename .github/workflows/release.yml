@@ -57,7 +57,12 @@ jobs:
         run: |
           flags="--generate-notes"
           case "$VERSION" in *-*) flags="$flags --prerelease" ;; esac
-          gh release create "$VERSION" dist/* --title "RyProx $VERSION" $flags
+          # The release may already exist if it was created by hand on GitHub.
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            gh release create "$VERSION" dist/* --title "RyProx $VERSION" $flags
+          fi
 
   image:
     name: Docker image

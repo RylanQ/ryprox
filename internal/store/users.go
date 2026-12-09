@@ -215,6 +215,9 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
 	if err := deleteInvitesBy(ctx, tx, userID); err != nil {
 		return err
 	}
+	if err := deleteResetsFor(ctx, tx, userID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userID)
 	if err != nil {
 		return err
@@ -262,6 +265,12 @@ func removeUserFromRoutes(ctx context.Context, tx *sql.Tx, userID int64) error {
 // deleteInvitesBy removes pending invites created by userID.
 func deleteInvitesBy(ctx context.Context, tx *sql.Tx, userID int64) error {
 	_, err := tx.ExecContext(ctx, "DELETE FROM invites WHERE created_by = (SELECT username FROM users WHERE id = ?)", userID)
+	return err
+}
+
+// deleteResetsFor removes pending reset links for a user.
+func deleteResetsFor(ctx context.Context, tx *sql.Tx, userID int64) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM invites WHERE reset_user = ?", userID)
 	return err
 }
 
@@ -362,6 +371,40 @@ type Invite struct {
 	CreatedBy string    `json:"createdBy"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// ResetUser is set on a reset link: accepting it gives this existing
+	// person a new password and authenticator instead of creating an account.
+	ResetUser int64 `json:"-"`
+	Reset     bool  `json:"reset"`
+}
+
+// CreateReset stores a reset link for an existing person, replacing any
+// earlier invite or reset link for them.
+func (s *Store) CreateReset(ctx context.Context, inv *Invite, userID int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.QueryRowContext(ctx, "SELECT username, role FROM users WHERE id = ?", userID).Scan(&inv.Username, &inv.Role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM invites WHERE username = ?", inv.Username); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx,
+		"INSERT INTO invites (token_hash, username, role, routes, created_by, created_at, expires_at, reset_user) VALUES (?, ?, ?, '[]', ?, ?, ?, ?)",
+		inv.TokenHash, inv.Username, inv.Role, inv.CreatedBy, inv.CreatedAt.Unix(), inv.ExpiresAt.Unix(), userID)
+	if err != nil {
+		return err
+	}
+	if inv.ID, err = res.LastInsertId(); err != nil {
+		return err
+	}
+	inv.ResetUser, inv.Reset, inv.Routes = userID, true, []int64{}
+	return tx.Commit()
 }
 
 // CreateInvite stores an invite. The username must not be taken by a user
@@ -399,13 +442,13 @@ func (s *Store) CreateInvite(ctx context.Context, inv *Invite) error {
 	return tx.Commit()
 }
 
-const inviteCols = "id, token_hash, username, role, routes, created_by, created_at, expires_at"
+const inviteCols = "id, token_hash, username, role, routes, created_by, created_at, expires_at, reset_user"
 
 func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 	var inv Invite
 	var c, e int64
 	var routes string
-	if err := row.Scan(&inv.ID, &inv.TokenHash, &inv.Username, &inv.Role, &routes, &inv.CreatedBy, &c, &e); err != nil {
+	if err := row.Scan(&inv.ID, &inv.TokenHash, &inv.Username, &inv.Role, &routes, &inv.CreatedBy, &c, &e, &inv.ResetUser); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -415,6 +458,7 @@ func scanInvite(row interface{ Scan(...any) error }) (*Invite, error) {
 		return nil, err
 	}
 	inv.CreatedAt, inv.ExpiresAt = time.Unix(c, 0), time.Unix(e, 0)
+	inv.Reset = inv.ResetUser != 0
 	return &inv, nil
 }
 
@@ -482,6 +526,31 @@ func (s *Store) acceptInvite(ctx context.Context, tokenHash []byte, u *User) (*I
 		return nil, err
 	}
 	t := now()
+	if inv.Reset {
+		// A reset link: new password, authenticator and recovery codes for
+		// the same person. Everything that could sign them in before goes:
+		// sessions and passkeys. The username must still match, so a link
+		// can never land on a different account.
+		res, err := tx.ExecContext(ctx,
+			"UPDATE users SET password_hash = ?, totp_secret = ?, recovery_codes = ?, totp_last_counter = 0, updated_at = ? WHERE id = ? AND username = ?",
+			u.PasswordHash, u.TOTPSecret, string(codes), t, inv.ResetUser, inv.Username)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, ErrNotFound
+		}
+		for _, q := range []string{"DELETE FROM sessions WHERE user_id = ?", "DELETE FROM passkeys WHERE user_id = ?"} {
+			if _, err := tx.ExecContext(ctx, q, inv.ResetUser); err != nil {
+				return nil, err
+			}
+		}
+		u.ID, u.Username = inv.ResetUser, inv.Username
+		if err := tx.QueryRowContext(ctx, "SELECT role, disabled FROM users WHERE id = ?", u.ID).Scan(&u.Role, &u.Disabled); err != nil {
+			return nil, err
+		}
+		return inv, tx.Commit()
+	}
 	res, err := tx.ExecContext(ctx,
 		"INSERT INTO users (username, role, password_hash, totp_secret, recovery_codes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		inv.Username, inv.Role, u.PasswordHash, u.TOTPSecret, string(codes), t, t)

@@ -52,16 +52,24 @@ type SSOProvider struct {
 	HasSecret    bool   `json:"hasSecret"`
 }
 
+// ssoState is what RyProx needs to finish a sign-in when the provider sends
+// the visitor back. It travels in an encrypted cookie in the visitor's own
+// browser rather than in the server's memory, so the callback may land on
+// any RyProx server, and the cookie ties the sign-in to the browser that
+// started it.
 type ssoState struct {
-	provider string
-	nonce    string
-	verifier string
-	cookie   string // hash of the browser-binding cookie
-	realm    realm
-	site, rd string
-	state    string // the site's browser-state hash, carried through to the handover
-	expires  time.Time
+	Provider  string `json:"p"`
+	Nonce     string `json:"n"`
+	Verifier  string `json:"v"`
+	StateHash string `json:"h"` // hash of the state value sent to the provider
+	Realm     string `json:"r"`
+	Site      string `json:"s"`
+	RD        string `json:"d"`
+	SiteState string `json:"t"` // the site's browser-state hash, carried through to the handover
+	Expires   int64  `json:"e"`
 }
+
+const ssoStatePurpose = "sso-state" //nolint:gosec // a sealing purpose label, not a credential
 
 var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
@@ -265,8 +273,7 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err1 := auth.NewToken()
 	nonce, err2 := auth.NewToken()
-	bind, err3 := auth.NewToken()
-	if err := errors.Join(err1, err2, err3); err != nil {
+	if err := errors.Join(err1, err2); err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -276,24 +283,14 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	if !stateHashRE.MatchString(siteState) {
 		siteState = ""
 	}
-	s.mu.Lock()
-	if s.ssoStates == nil {
-		s.ssoStates = map[string]ssoState{}
-	}
-	for k, v := range s.ssoStates {
-		if time.Now().After(v.expires) {
-			delete(s.ssoStates, k)
-		}
-	}
-	if len(s.ssoStates) > 10000 {
-		s.mu.Unlock()
-		proxy.WritePage(w, http.StatusServiceUnavailable, "Busy", "Too many sign-ins in progress. Please try again shortly.")
+	raw, _ := json.Marshal(ssoState{Provider: p.ID, Nonce: nonce, Verifier: verifier, StateHash: hashHex(state), Realm: rl.host,
+		Site: proxy.NormalizeHost(q.Get("site")), RD: safeRedirectPath(q.Get("rd")), SiteState: siteState, Expires: time.Now().Add(ssoStateTTL).Unix()})
+	sealed, err := s.Box.Seal(string(raw), ssoStatePurpose)
+	if err != nil || len(sealed) > 3500 {
+		proxy.WritePage(w, http.StatusBadRequest, "Sign-in failed", "That link is too long. Open the site again and retry.")
 		return
 	}
-	s.ssoStates[hashHex(state)] = ssoState{provider: p.ID, nonce: nonce, verifier: verifier, cookie: hashHex(bind),
-		realm: rl, site: proxy.NormalizeHost(q.Get("site")), rd: safeRedirectPath(q.Get("rd")), state: siteState, expires: time.Now().Add(ssoStateTTL)}
-	s.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: bind, Path: "/", Secure: true, HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: sealed, Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(ssoStateTTL.Seconds())})
 	http.Redirect(w, r, c.cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
@@ -318,15 +315,17 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 		fail("The sign-in provider didn't sign you in. You can try again or use your password.")
 		return
 	}
-	key := hashHex(q.Get("state"))
-	s.mu.Lock()
-	st, found := s.ssoStates[key]
-	delete(s.ssoStates, key)
-	s.mu.Unlock()
 	ck, _ := r.Cookie(ssoCookie)
 	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: "", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
-	if !found || time.Now().After(st.expires) || st.realm != rl || ck == nil ||
-		subtle.ConstantTimeCompare([]byte(hashHex(ck.Value)), []byte(st.cookie)) != 1 {
+	var st ssoState
+	valid := false
+	if ck != nil {
+		if raw, err := s.Box.Open(ck.Value, ssoStatePurpose); err == nil && json.Unmarshal([]byte(raw), &st) == nil {
+			valid = time.Now().Before(time.Unix(st.Expires, 0)) && st.Realm == rl.host &&
+				subtle.ConstantTimeCompare([]byte(hashHex(q.Get("state"))), []byte(st.StateHash)) == 1
+		}
+	}
+	if !valid {
 		fail("This sign-in link expired or was opened in a different browser. Please start again.")
 		return
 	}
@@ -337,7 +336,7 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	var p *SSOProvider
 	for i := range ps {
-		if ps[i].ID == st.provider {
+		if ps[i].ID == st.Provider {
 			p = &ps[i]
 		}
 	}
@@ -352,7 +351,7 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(s.ssoContext(), 15*time.Second)
 	defer cancel()
-	tok, err := c.cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(st.verifier))
+	tok, err := c.cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
 		s.Log.Warn("sso code exchange failed", "provider", p.ID, "err", err)
 		fail("The sign-in provider didn't confirm who you are. Please try again.")
@@ -360,7 +359,7 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	rawID, _ := tok.Extra("id_token").(string)
 	idt, err := c.verifier.Verify(ctx, rawID)
-	if err != nil || subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(st.nonce)) != 1 {
+	if err != nil || subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(st.Nonce)) != 1 {
 		s.Log.Warn("sso id token rejected", "provider", p.ID, "err", err)
 		fail("The sign-in provider's answer couldn't be verified.")
 		return
@@ -385,8 +384,8 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := proxy.PortalPrefix + "login"
-	if st.site != "" {
-		next += "?" + url.Values{"site": {st.site}, "rd": {st.rd}, "state": {st.state}}.Encode()
+	if st.Site != "" {
+		next += "?" + url.Values{"site": {st.Site}, "rd": {st.RD}, "state": {st.SiteState}}.Encode()
 	}
 	http.Redirect(w, r, next, http.StatusFound)
 }

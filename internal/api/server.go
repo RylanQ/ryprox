@@ -79,7 +79,6 @@ type Server struct {
 	pending    map[string]pendingLogin
 	handoffs   map[string]time.Time // used one-time sign-in codes, until they expire
 	ceremonies map[string]ceremony  // passkey challenges in progress
-	ssoStates  map[string]ssoState  // single sign-on logins in progress
 	ssoCache   sync.Map             // discovered providers
 
 	crowdsecLive crowdsec.Config // what the bouncer is running with
@@ -168,6 +167,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/account/recovery-codes", s.handleNewRecoveryCodes)
 	priv("GET /api/people", s.handleListPeople)
 	priv("POST /api/invites", s.handleCreateInvite)
+	priv("POST /api/people/{id}/reset", s.handleCreateReset)
 	priv("DELETE /api/invites/{id}", s.handleDeleteInvite)
 	priv("PUT /api/people/{id}", s.handleUpdatePerson)
 	priv("PUT /api/people/{id}/email", s.handleSetEmail)

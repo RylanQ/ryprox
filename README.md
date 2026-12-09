@@ -67,6 +67,8 @@ Under **Settings → Servers**, add a server to get an install command for it. T
 
 Back up `ryprox.db` and `secret.key` from the data directory together; one is useless without the other.
 
+If someone forgets their password or loses their authenticator, an admin can create a one-time reset link for them on the **People** page.
+
 If no admin can sign in, run `ryprox reset-admin --yes` and restart. Admin accounts are removed and a new setup code is printed; routes and members are kept.
 
 ## Development

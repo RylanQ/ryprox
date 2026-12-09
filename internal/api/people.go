@@ -130,6 +130,39 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request, me *
 	writeJSON(w, http.StatusCreated, map[string]any{"invite": inv, "path": path, "url": full, "https": full != ""})
 }
 
+// handleCreateReset makes a one-time link that lets someone who is locked
+// out (forgotten password, lost authenticator) set both up again. Until
+// they use it, their current sign-in keeps working.
+func (s *Server) handleCreateReset(w http.ResponseWriter, r *http.Request, me *store.User, _ *store.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	if id == me.ID {
+		writeError(w, http.StatusBadRequest, "change your own password under My account; if you're locked out, another admin can reset you")
+		return
+	}
+	token, err := auth.NewToken()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	now := time.Now()
+	inv := &store.Invite{TokenHash: auth.HashToken(token), CreatedBy: me.Username, CreatedAt: now, ExpiresAt: now.Add(resetTTL)}
+	if err := s.Store.CreateReset(r.Context(), inv, id); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	path := proxy.PortalPrefix + "invite#" + token
+	full := ""
+	if base := s.inviteBase(); base != "" {
+		full = base + path
+	}
+	s.audit(r, me.Username, "user.reset", inv.Username)
+	writeJSON(w, http.StatusCreated, map[string]any{"invite": inv, "path": path, "url": full, "https": full != ""})
+}
+
 func (s *Server) handleDeleteInvite(w http.ResponseWriter, r *http.Request, me *store.User, _ *store.Session) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {

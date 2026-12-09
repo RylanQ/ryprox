@@ -1,5 +1,5 @@
 # Bump a number to make the test servers run that step again.
 STAGING=yes
-RUN_PRIMARY=1
+RUN_PRIMARY=2
 RUN_PEER=0
 RUN_FOLLOWER=0

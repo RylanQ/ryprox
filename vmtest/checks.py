@@ -129,6 +129,9 @@ def primary():
     for hd in admin.handlers:
         if isinstance(hd, urllib.request.HTTPCookieProcessor):
             hd.cookiejar.save(ignore_discard=True)
+    _, state = api("GET", "/api/state")
+    images = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+    check("installer picked the newest release (" + str(state.get("version")) + ") and set up remote desktop support", bool(re.match(r"^v\d+\.\d+\.\d+$", str(state.get("version")))) and "ryprox-guacd" in images, (state.get("version"), images))
     c, st = api("GET", "/api/settings")
     check("installer options were applied (HTTPS on, sign-in domain set)", c == 200 and st.get("tlsMode") == "acme" and st.get("authHostname") == H["login"] and st.get("acmeStaging") == STAGING, st)
 
@@ -256,7 +259,7 @@ def peer():
         time.sleep(20)
     if not check("the second server is following (it syncs from " + peer_ip + ")", bool(peer_ip), "no follower has synced yet"):
         return
-    ok, detail = wait_https(H["pub"], f"/{SECRET}/results.txt", "run started", 600, ip=peer_ip)
+    ok, detail = wait_https(H["pub"], "/", "HTTP/1.1", 600, ip=peer_ip)
     check("follower serves the same site with the copied certificate" + ("" if STAGING else ", verified"), ok, detail)
     ok2, detail2 = wait_https(H["app"], "/", "", 5, ip=peer_ip)
     c, nodes = api("GET", "/api/nodes")

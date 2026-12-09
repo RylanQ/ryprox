@@ -34,14 +34,15 @@ done
 . ./follow.env
 mkdir -p home && echo "hello from the second server" > home/index.html
 pgrep -f "http.server 9002" >/dev/null || (cd home && nohup python3 -m http.server 9002 --bind 127.0.0.1 >/dev/null 2>&1 &)
-command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sh > docker-install.log 2>&1; say "installed Docker (exit $?)"; }
-docker rm -f ryprox ryprox-connect >/dev/null 2>&1; docker volume rm ryprox-data >/dev/null 2>&1
-curl -fsSL https://raw.githubusercontent.com/RylanQ/ryprox/main/install.sh -o install.sh
-bash install.sh --docker --yes --version edge --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" --no-remote-desktop > install.log 2>&1
-say "follower install exit $?: $(tail -2 install.log | tr '\n' ' ')"
-docker run -d --name ryprox-connect --restart unless-stopped --network host \
-  -e RYPROX_SERVER="$SITE_SERVER" -e RYPROX_TOKEN="$SITE_TOKEN" -e RYPROX_ALLOW=127.0.0.1 ghcr.io/rylanq/ryprox:edge connect
+curl -fsSL https://github.com/RylanQ/ryprox/releases/latest/download/install.sh -o install.sh
+say "Docker on this server: $(command -v docker || echo none) (installing RyProx as a system service)"
+bash install.sh --native --yes --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" > install.log 2>&1
+say "follower install exit $?: $(grep -E 'Error|✓' install.log | tail -4 | tr '\n' ' ')"
+BIN=$(command -v ryprox || echo /usr/local/bin/ryprox)
+systemctl stop ryprox-connect 2>/dev/null; systemctl reset-failed ryprox-connect 2>/dev/null
+systemd-run --unit=ryprox-connect --setenv=RYPROX_SERVER="$SITE_SERVER" --setenv=RYPROX_TOKEN="$SITE_TOKEN" --setenv=RYPROX_ALLOW=127.0.0.1 "$BIN" connect
 sleep 20
-say "follower: $(docker ps --format '{{.Names}}:{{.Status}}' | tr '\n' ' ')"
-say "ryprox log: $(docker logs --tail 4 ryprox 2>&1 | cut -c1-240 | tr '\n' '|')"
-say "connector log: $(docker logs --tail 4 ryprox-connect 2>&1 | cut -c1-240 | tr '\n' '|')"
+say "version: $($BIN version 2>&1 | head -1)  service: $(systemctl is-active ryprox)  connector: $(systemctl is-active ryprox-connect)"
+say "firewall: $(ufw status | grep -E '^(80|443)' | tr -s ' ' | tr '\n' '|')"
+say "ryprox log: $(journalctl -u ryprox -n 4 --no-pager -o cat 2>&1 | cut -c1-220 | tr '\n' '|')"
+say "connector log: $(journalctl -u ryprox-connect -n 3 --no-pager -o cat 2>&1 | cut -c1-220 | tr '\n' '|')"

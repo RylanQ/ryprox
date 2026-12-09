@@ -54,7 +54,7 @@ func TestImportNPM(t *testing.T) {
 	if resp.StatusCode != 200 || len(out.Items) != 3 {
 		t.Fatalf("import: %d %+v", resp.StatusCode, out)
 	}
-	if out.Items[0].Problem != "" || !strings.Contains(out.Items[1].Problem, "already exists") || out.Items[2].Problem == "" {
+	if out.Items[0].Problem != "" || !strings.Contains(out.Items[1].Problem, "already exists") || out.Items[2].Problem != "" {
 		t.Fatalf("problems: %+v", out.Items)
 	}
 	users := out.Items[0].Route["config"].(map[string]any)["access"].(map[string]any)["users"].([]any)

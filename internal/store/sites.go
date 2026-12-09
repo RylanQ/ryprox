@@ -103,7 +103,7 @@ func (s *Store) DeleteSite(ctx context.Context, id int64) error {
 		return err
 	}
 	for _, r := range routes {
-		if r.Config.Console.Site == id {
+		if r.Config.Console.Site == id || r.Config.Forward.Site == id {
 			return ErrSiteInUse
 		}
 		for _, t := range r.Config.AllTargets() {

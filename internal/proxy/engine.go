@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -34,6 +35,29 @@ type Engine struct {
 	gate    atomic.Pointer[gateBox]
 	console atomic.Pointer[consoleBox]
 	tunnels atomic.Pointer[dialerBox]
+	geo     atomic.Pointer[geoBox]
+	blocked atomic.Pointer[blockBox]
+	ports   *portManager
+	Traffic *Traffic
+}
+
+type geoBox struct{ f func(netip.Addr) string }
+
+type blockBox struct{ f func(remoteAddr string) bool }
+
+// SetGeo sets the lookup from an address to its two-letter country code
+// ("" when unknown), used by country rules.
+func (e *Engine) SetGeo(f func(netip.Addr) string) { e.geo.Store(&geoBox{f}) }
+
+// SetBlocked sets the check for banned addresses on forwarded ports. (Web
+// requests are checked before they reach the engine.)
+func (e *Engine) SetBlocked(f func(remoteAddr string) bool) { e.blocked.Store(&blockBox{f}) }
+
+func (e *Engine) country(ip netip.Addr) string {
+	if g := e.geo.Load(); g != nil && g.f != nil {
+		return g.f(ip)
+	}
+	return ""
 }
 
 // Dialer connects to an address inside a remote site, through its tunnel.
@@ -211,7 +235,43 @@ func stripUnsafeHeaders(h http.Header) {
 }
 
 type snapshot struct {
-	routes map[string]*liveRoute // keyed by hostname
+	routes map[string]*liveRoute // keyed by hostname; wildcards as "*.example.com"
+	ports  []*liveRoute          // tcp and udp routes
+}
+
+// find returns the route for host: an exact match, or else a wildcard route
+// one level up (*.example.com serves app.example.com, not a.b.example.com).
+func (s *snapshot) find(host string) (*liveRoute, bool) {
+	if lr, ok := s.routes[host]; ok {
+		return lr, !strings.HasPrefix(host, "*")
+	}
+	label, rest, ok := strings.Cut(host, ".")
+	if !ok || !validLabel(label) {
+		return nil, false
+	}
+	lr, ok := s.routes["*."+rest]
+	return lr, ok
+}
+
+func validLabel(l string) bool {
+	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+		return false
+	}
+	for _, c := range l {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// routeFor returns a copy of the route serving host. For a wildcard route
+// the copy's hostname is the name actually asked for, so sign-in, sessions
+// and cookies are kept per name.
+func (lr *liveRoute) routeFor(host string) *store.Route {
+	r := lr.route
+	r.Hostname = host
+	return &r
 }
 
 type liveRoute struct {
@@ -220,6 +280,7 @@ type liveRoute struct {
 	transport *http.Transport
 	proxy     *httputil.ReverseProxy
 	limiter   *rateLimiter
+	rules     *ipRules
 }
 
 // pool is a set of targets serving one path prefix ("" = everything else).
@@ -241,14 +302,18 @@ type ctxKey struct{}
 
 // NewEngine returns an engine with no routes.
 func NewEngine(log *slog.Logger) *Engine {
-	e := &Engine{log: log, health: NewHealthChecker(log)}
+	e := &Engine{log: log, health: NewHealthChecker(log), Traffic: newTraffic()}
+	e.ports = newPortManager(e)
 	e.health.dialer = e.dialerFor
 	e.snap.Store(&snapshot{routes: map[string]*liveRoute{}})
 	return e
 }
 
 // Close stops background health checks.
-func (e *Engine) Close() { e.health.Close() }
+func (e *Engine) Close() {
+	e.health.Close()
+	e.ports.sync(nil)
+}
 
 // Check verifies that routes can be turned into a live configuration,
 // without applying them. Used before committing a change to the database.
@@ -266,6 +331,7 @@ func (e *Engine) Apply(routes []store.Route) error {
 	}
 	old := e.snap.Swap(s)
 	e.health.Sync(routes)
+	e.ports.sync(s.ports)
 	// Let the old transports' idle connections go.
 	for _, lr := range old.routes {
 		lr.transport.CloseIdleConnections()
@@ -273,21 +339,28 @@ func (e *Engine) Apply(routes []store.Route) error {
 	return nil
 }
 
-// Hostnames returns the hostnames of all enabled routes.
+// Hostnames returns the hostnames of all enabled routes, without wildcards.
 func (e *Engine) Hostnames() []string {
 	s := e.snap.Load()
 	out := make([]string, 0, len(s.routes))
 	for h := range s.routes {
-		out = append(out, h)
+		if !strings.HasPrefix(h, "*") {
+			out = append(out, h)
+		}
 	}
 	return out
 }
 
-// HasHost reports whether an enabled route exists for host.
+// HasHost reports whether an enabled route is saved under exactly this
+// name. Names that only match a wildcard route don't count: certificates
+// are never requested for them one by one.
 func (e *Engine) HasHost(host string) bool {
 	_, ok := e.snap.Load().routes[host]
-	return ok
+	return ok && !strings.HasPrefix(host, "*")
 }
+
+// PortErrors returns why a forwarded port could not be opened, by route ID.
+func (e *Engine) PortErrors() map[int64]string { return e.ports.errors() }
 
 // Health returns the health of each target, keyed by route ID.
 func (e *Engine) Health() map[int64][]TargetStatus { return e.health.Status() }
@@ -296,6 +369,18 @@ func (e *Engine) build(routes []store.Route) (*snapshot, error) {
 	s := &snapshot{routes: make(map[string]*liveRoute, len(routes))}
 	for _, r := range routes {
 		if !r.Enabled {
+			continue
+		}
+		if r.Config.IsPort() {
+			rules, err := newIPRules(r.Config.Rules)
+			if err != nil {
+				return nil, fmt.Errorf("route %s: %w", r.Hostname, err)
+			}
+			lr := &liveRoute{route: r, rules: rules}
+			if n := r.Config.RateLimit.RequestsPerMinute; n > 0 {
+				lr.limiter = newRateLimiter(n)
+			}
+			s.ports = append(s.ports, lr)
 			continue
 		}
 		if _, dup := s.routes[r.Hostname]; dup {
@@ -326,7 +411,11 @@ func (e *Engine) buildPool(routeID int64, prefix string, strip bool, targets []s
 }
 
 func (e *Engine) buildRoute(r store.Route) (*liveRoute, error) {
-	lr := &liveRoute{route: r}
+	ipr, err := newIPRules(r.Config.Rules)
+	if err != nil {
+		return nil, err
+	}
+	lr := &liveRoute{route: r, rules: ipr}
 	if n := r.Config.RateLimit.RequestsPerMinute; n > 0 {
 		lr.limiter = newRateLimiter(n)
 	}
@@ -528,7 +617,7 @@ func (e *Engine) errorHandler(lr *liveRoute) func(http.ResponseWriter, *http.Req
 // IsHTTPSRedirect reports whether the route for host wants HTTP visitors
 // redirected to HTTPS.
 func (e *Engine) IsHTTPSRedirect(host string) bool {
-	lr, ok := e.snap.Load().routes[host]
+	lr, ok := e.snap.Load().find(host)
 	// Private routes always use HTTPS: sign-in and session cookies need it.
 	return ok && (lr.route.Config.HTTPSRedirect || !lr.route.Config.Access.IsPublic())
 }
@@ -536,14 +625,22 @@ func (e *Engine) IsHTTPSRedirect(host string) bool {
 // ServeHTTP forwards the request to the route for its Host header.
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := NormalizeHost(r.Host)
-	lr, ok := e.snap.Load().routes[host]
+	lr, ok := e.snap.Load().find(host)
 	if !ok {
 		WritePage(w, http.StatusNotFound, "Not found", "No site is configured at this address.")
 		return
 	}
+	rec := e.Traffic.start(w, r, host, lr.route.ID)
+	defer rec.done()
+	w = rec
+	route := lr.routeFor(host)
 	cfg := &lr.route.Config
 	if cfg.Expired(time.Now()) {
 		WritePage(w, http.StatusGone, "Link expired", "This address was only available for a limited time.")
+		return
+	}
+	if !lr.rules.allows(r.RemoteAddr, e.country) {
+		WritePage(w, http.StatusForbidden, "Not available", "This site can't be opened from your network.")
 		return
 	}
 	if lr.limiter != nil && !lr.limiter.allow(clientKey(r.RemoteAddr)) {
@@ -560,16 +657,17 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, PortalPrefix) {
-			gb.g.Portal(w, r, &lr.route)
+			gb.g.Portal(w, r, route)
 			return
 		}
 		if tok != "" {
 			r = r.WithContext(context.WithValue(r.Context(), tokenKey{}, tok))
 		}
-		user, stillAllowed, ok := gb.g.Authorize(w, r, &lr.route)
+		user, stillAllowed, ok := gb.g.Authorize(w, r, route)
 		if !ok {
 			return
 		}
+		rec.user = user
 		ctx, cancel := context.WithCancel(context.WithValue(r.Context(), userKey{}, user))
 		defer cancel()
 		if stillAllowed != nil {
@@ -593,7 +691,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			WritePage(w, http.StatusServiceUnavailable, "Not available", "Consoles aren't available right now.")
 			return
 		}
-		cb.c.ServeConsole(w, r, &lr.route, user)
+		cb.c.ServeConsole(w, r, route, user)
 		return
 	}
 	if cfg.LandingPath != "" && r.URL.Path == "/" && r.URL.RawQuery == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -646,12 +744,11 @@ func watchAccess(ctx context.Context, cancel context.CancelFunc, stillAllowed fu
 
 // Route returns the live configuration of the enabled route for host.
 func (e *Engine) Route(host string) (*store.Route, bool) {
-	lr, ok := e.snap.Load().routes[host]
+	lr, ok := e.snap.Load().find(host)
 	if !ok {
 		return nil, false
 	}
-	r := lr.route
-	return &r, true
+	return lr.routeFor(host), true
 }
 
 // NormalizeHost lower-cases a Host header and removes any port.

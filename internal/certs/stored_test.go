@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package certs
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rylanq/ryprox/internal/store"
+)
+
+func selfSigned(t *testing.T, notAfter time.Time, names ...string) (certPEM, keyPEM string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kd, _ := x509.MarshalPKCS8PrivateKey(key)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}))
+}
+
+func TestStoredCertificates(t *testing.T) {
+	m := New(t.TempDir(), func(string) bool { return false }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Configure(store.Settings{TLSMode: store.TLSModeOff})
+	wc, wk := selfSigned(t, time.Now().Add(24*time.Hour), "*.example.com", "example.com")
+	oc, ok := selfSigned(t, time.Now().Add(-time.Minute), "old.example.org")
+	nc, nk := selfSigned(t, time.Now().Add(48*time.Hour), "old.example.org")
+	m.SetStored([]Stored{{ID: 1, CertPEM: wc, KeyPEM: wk}, {ID: 2, CertPEM: oc, KeyPEM: ok}, {ID: 3, CertPEM: nc, KeyPEM: nk}, {ID: 4, CertPEM: "junk", KeyPEM: "junk"}})
+
+	for host, want := range map[string]bool{"app.example.com": true, "example.com": true, "a.b.example.com": false, "example.org": false, "old.example.org": true, "": false} {
+		cert, err := m.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+		if (err == nil) != want {
+			t.Errorf("%q: served=%v, want %v (%v)", host, err == nil, want, err)
+		}
+		if host == "old.example.org" && time.Now().After(cert.Leaf.NotAfter) {
+			t.Error("the expired certificate was preferred over the valid one")
+		}
+	}
+	if st := m.Status("*.example.com"); st.State != "valid" || !st.Stored {
+		t.Errorf("wildcard status: %+v", st)
+	}
+	if st := m.Status("*.other.net"); st.State != "missing" {
+		t.Errorf("uncovered wildcard status: %+v", st)
+	}
+	if !m.Serves("app.example.com") || m.Serves("nothing.test") {
+		t.Error("Serves is wrong while automatic HTTPS is off")
+	}
+
+	if _, err := ParsePair(wc, nk); err == nil || !strings.Contains(err.Error(), "doesn't belong") {
+		t.Errorf("mismatched key: %v", err)
+	}
+	if _, err := ParsePair("hello", wk); err == nil {
+		t.Error("junk certificate accepted")
+	}
+}
+
+func TestDNSProviders(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/cf/zones") && r.Method == http.MethodGet:
+			if r.Header.Get("Authorization") != "Bearer tok" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if r.URL.Query().Get("name") == "example.com" {
+				_, _ = w.Write([]byte(`{"result":[{"id":"zone1"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"result":[]}`))
+		case r.URL.Path == "/cf/zones/zone1/dns_records":
+			_, _ = w.Write([]byte(`{"result":{"id":"rec9"}}`))
+		case r.URL.Path == "/duck/update":
+			if r.URL.Query().Get("token") == "good" {
+				_, _ = w.Write([]byte("OK"))
+			} else {
+				_, _ = w.Write([]byte("KO"))
+			}
+		case r.URL.Path == "/update":
+			if r.Header.Get("X-Api-User") != "u" || r.Header.Get("X-Api-Key") != "p" {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		}
+	}))
+	defer srv.Close()
+	oldCF, oldDuck := cloudflareAPI, duckdnsAPI
+	cloudflareAPI, duckdnsAPI = srv.URL+"/cf", srv.URL+"/duck"
+	defer func() { cloudflareAPI, duckdnsAPI = oldCF, oldDuck }()
+	ctx := context.Background()
+
+	cf, err := newDNSProvider(DNSConfig{Provider: DNSCloudflare, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cf.present(ctx, "_acme-challenge.app.example.com", "VALUE"); err != nil {
+		t.Fatal(err)
+	}
+	cf.cleanUp(ctx, "_acme-challenge.app.example.com", "VALUE")
+	joined := strings.Join(calls, "\n")
+	var rec map[string]any
+	for _, c := range calls {
+		if strings.HasPrefix(c, "POST /cf/zones/zone1/dns_records ") {
+			_ = json.Unmarshal([]byte(strings.SplitN(c, " ", 3)[2]), &rec)
+		}
+	}
+	if rec["type"] != "TXT" || rec["name"] != "_acme-challenge.app.example.com" || rec["content"] != `"VALUE"` {
+		t.Errorf("cloudflare record: %v", rec)
+	}
+	if !strings.Contains(joined, "DELETE /cf/zones/zone1/dns_records/rec9") {
+		t.Errorf("cloudflare record not removed:\n%s", joined)
+	}
+	bad, _ := newDNSProvider(DNSConfig{Provider: DNSCloudflare, Token: "wrong"})
+	if err := bad.present(ctx, "_acme-challenge.example.com", "V"); err == nil || strings.Contains(err.Error(), "wrong") {
+		t.Errorf("bad cloudflare token: %v", err)
+	}
+
+	duck, _ := newDNSProvider(DNSConfig{Provider: DNSDuckDNS, Token: "good"})
+	if err := duck.present(ctx, "_acme-challenge.myhome.duckdns.org", "V2"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(calls[len(calls)-1], "domains=myhome") || !strings.Contains(calls[len(calls)-1], "txt=V2") {
+		t.Errorf("duckdns call: %s", calls[len(calls)-1])
+	}
+	if err := duck.present(ctx, "_acme-challenge.example.com", "V"); err == nil {
+		t.Error("duckdns accepted a name outside duckdns.org")
+	}
+	badDuck, _ := newDNSProvider(DNSConfig{Provider: DNSDuckDNS, Token: "secret-bad"})
+	if err := badDuck.present(ctx, "_acme-challenge.myhome.duckdns.org", "V"); err == nil || strings.Contains(err.Error(), "secret-bad") {
+		t.Errorf("bad duckdns token: %v", err)
+	}
+
+	ad, _ := newDNSProvider(DNSConfig{Provider: DNSAcmeDNS, Server: srv.URL, Username: "u", Password: "p", Subdomain: "abc"})
+	if err := ad.present(ctx, "_acme-challenge.example.com", "V3"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(calls[len(calls)-1], `"subdomain":"abc"`) || !strings.Contains(calls[len(calls)-1], `"txt":"V3"`) {
+		t.Errorf("acme-dns call: %s", calls[len(calls)-1])
+	}
+	if _, err := newDNSProvider(DNSConfig{Provider: "nope"}); err == nil {
+		t.Error("unknown provider accepted")
+	}
+}

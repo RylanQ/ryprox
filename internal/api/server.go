@@ -23,6 +23,7 @@ import (
 	"github.com/rylanq/ryprox/internal/config"
 	"github.com/rylanq/ryprox/internal/console"
 	"github.com/rylanq/ryprox/internal/crowdsec"
+	"github.com/rylanq/ryprox/internal/geo"
 	"github.com/rylanq/ryprox/internal/proxy"
 	"github.com/rylanq/ryprox/internal/secrets"
 	"github.com/rylanq/ryprox/internal/store"
@@ -83,6 +84,13 @@ type Server struct {
 
 	crowdsecLive crowdsec.Config // what the bouncer is running with
 
+	issuing    map[int64]bool      // certificates being issued right now
+	issueTried map[int64]time.Time // last attempt per certificate
+	mailSent   []time.Time         // recent emails, for the hourly limit
+
+	// Geo is the country database used by country rules (optional).
+	Geo *geo.DB
+
 	portalOnce sync.Once
 	portal     http.Handler
 }
@@ -107,6 +115,8 @@ func New(ctx context.Context, s *Server) (setupCode string, err error) {
 	}
 	s.settings.Store(&st)
 	s.startCrowdSec(ctx)
+	s.startGeo(ctx)
+	s.loadStoredCerts(ctx)
 	n, err := s.Store.CountAdmins(ctx)
 	if err != nil {
 		return "", err
@@ -193,6 +203,19 @@ func (s *Server) Handler() http.Handler {
 	priv("PUT /api/console", s.handlePutConsole)
 	priv("GET /api/routes/{id}/host-key", s.handleRouteHostKey)
 	priv("DELETE /api/routes/{id}/host-key", s.handleForgetHostKey)
+	priv("GET /api/owncerts", s.handleListOwnCerts)
+	priv("POST /api/owncerts", s.handleUploadCert)
+	priv("POST /api/owncerts/dns", s.handleCreateDNSCert)
+	priv("POST /api/owncerts/{id}/renew", s.handleRenewOwnCert)
+	priv("DELETE /api/owncerts/{id}", s.handleDeleteOwnCert)
+	priv("GET /api/geo", s.handleGetGeo)
+	priv("PUT /api/geo", s.handlePutGeo)
+	priv("GET /api/mail", s.handleGetMail)
+	priv("PUT /api/mail", s.handlePutMail)
+	priv("POST /api/mail/test", s.handleTestMail)
+	priv("POST /api/mail/link", s.handleMailLink)
+	priv("GET /api/traffic", s.handleTraffic)
+	priv("POST /api/backup", s.handleBackup)
 	priv("GET /api/crowdsec", s.handleGetCrowdSec)
 	priv("PUT /api/crowdsec", s.handlePutCrowdSec)
 	priv("GET /api/sso", s.handleGetSSO)
@@ -426,6 +449,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID int
 // Cleanup removes expired sessions and pending logins. Call periodically.
 func (s *Server) Cleanup(ctx context.Context) {
 	_ = s.Store.DeleteExpiredSessions(ctx, time.Now(), sessionIdle)
+	s.renewCerts(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, p := range s.pending {

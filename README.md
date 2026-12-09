@@ -37,6 +37,11 @@ sudo setcap cap_net_bind_service=+ep bin/ryprox   # bind ports 80/443 without ro
 - **Routes can also** redirect (e.g. www to the bare domain), open a start page like `/page1`, send paths such as `/api` to other services, rate-limit visitors, and expire at a set time.
 - **Terminals and desktops** open in the browser: SSH is built in; Windows (RDP) and Mac/VNC desktops use [guacd](https://guacamole.apache.org/) running next to RyProx (`install.sh --remote-desktop` sets it up).
 - **Sites** reach services on networks RyProx can't connect to, such as a home behind CGNAT. Run `ryprox connect` (or the Docker image with `connect`) there; it dials out, so nothing needs opening on that router. Run it on two machines for redundancy.
+- **Wildcard domains** such as `*.example.com` work as routes. They need a certificate from the Certificates page, where RyProx can get one through a DNS challenge (Cloudflare, DuckDNS or acme-dns) and renew it, or you can upload your own.
+- **TCP and UDP ports** can be forwarded for things that aren't websites, such as game servers or databases. A forwarded port has no sign-in, so limit it with address rules. With the Docker install, open the port with `install.sh --publish 25565` (or `51820/udp`).
+- **Address and country rules** on a route allow or block visitors before sign-in. Country rules need a country database, set under Settings.
+- **Traffic** shows recent requests and per-route counts for the last 24 hours. It is kept in memory only.
+- **Email** is optional: with a mail server set under Settings, invite and reset links can be emailed from the People page.
 - **CrowdSec** bans can be enforced, and Nginx Proxy Manager setups imported, from the dashboard.
 - **Access tokens** let scripts open private sites (`Authorization: Bearer ryp_…`) or use the dashboard's API.
 - Backends receive `X-RyProx-User` with the signed-in username, plus the usual `X-Forwarded-*` headers. Visitors can't set these themselves.
@@ -65,7 +70,9 @@ Under **Settings → Servers**, add a server to get an install command for it. T
 
 ## Backups and recovery
 
-Back up `ryprox.db` and `secret.key` from the data directory together; one is useless without the other.
+**Settings → Backup** downloads the database, secret key and certificates as one file, encrypted with a passphrase you choose. To restore, copy the file to the server, stop RyProx, run `ryprox restore <file>` (add `--data` if the data directory isn't `./data`) and start it again.
+
+If you copy files by hand instead, take `ryprox.db` and `secret.key` from the data directory together; one is useless without the other.
 
 If someone forgets their password or loses their authenticator, an admin can create a one-time reset link for them on the **People** page.
 

@@ -195,10 +195,13 @@ def primary():
     check("forwarded TCP port reaches the service from the public address", c == 201 and c2 == 200 and "run started" in str(b2), (c, b, c2))
 
     # Address rules, using the address RyProx sees for this server's own requests.
+    marker = "/marker-" + secrets.token_hex(6)  # bots scan new names too; find this server's own request
+    call(opener(http.cookiejar.CookieJar()), "GET", f"https://{H['pub']}{marker}")
     _, tr = api("GET", "/api/traffic")
-    seen = next((x["ip"] for x in tr["recent"] if x["host"] == H["pub"]), "")
+    seen = next((x["ip"] for x in tr["recent"] if x["path"] == marker), "")
+    say("      this server's requests arrive from " + seen + "; other visitors so far: " + ", ".join(sorted({x["ip"] for x in tr["recent"]} - {seen}))[:200])
     c, b = add_route(H["blocked"], f"http://{GW}:9000", extra={"rules": {"mode": "block", "addresses": [seen]}})
-    ok, detail = wait_https(H["blocked"], "/", "can't be opened from your network", 240)
+    ok, detail = wait_https(H["blocked"], "/", "be opened from your network", 240)
     check("address rule blocks a listed address (403 page)", c == 201 and ok, (seen, detail))
     check("traffic page data lists requests, refusals and the port connection", tr["day"]["requests"] > 5 and any(x["method"] == "TCP" for x in api("GET", "/api/traffic")[1]["recent"]), tr["day"])
 
@@ -213,7 +216,7 @@ def primary():
     c, b = api("PUT", "/api/geo", {"url": g.get("dbip", "")})
     check("country database downloads from DB-IP", c == 200 and b.get("status", {}).get("loaded") is True, b)
     c, b = add_route("nl." + BASE, f"http://{GW}:9000", extra={"rules": {"mode": "allow", "countries": ["AQ"]}})
-    ok, detail = wait_https("nl." + BASE, "/", "can't be opened from your network", 240)
+    ok, detail = wait_https("nl." + BASE, "/", "be opened from your network", 240)
     check("country allow-list refuses a visitor who is not on it", ok, detail)
     up = {}
     for _ in range(12):

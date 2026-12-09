@@ -72,9 +72,9 @@ func NormalizeHostname(field, h string) (string, error) {
 	return h, nil
 }
 
-// A route's domain may also be a wildcard such as *.example.com,
-// which matches every name one level below example.com.
-// NormalizeRouteHostname checks a route's domain, which may be a wildcard.
+// NormalizeRouteHostname checks a route's domain. Unlike other domains it
+// may be a wildcard such as *.example.com, which matches every name one
+// level below example.com.
 func NormalizeRouteHostname(h string) (string, error) {
 	h = strings.ToLower(strings.TrimSpace(h))
 	rest, wild := strings.CutPrefix(h, "*.")

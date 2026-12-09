@@ -50,6 +50,7 @@ import (
 
 const (
 	inviteTTL  = 7 * 24 * time.Hour // how long an invite link works
+	resetTTL   = 24 * time.Hour     // how long a reset link works
 	handoffTTL = time.Minute        // how long a one-time sign-in code works
 )
 
@@ -603,8 +604,9 @@ func (s *Server) handleInviteBegin(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"username":   inv.Username,
+		"reset":      inv.Reset,
 		"totpSecret": secret,
 		"qr":         "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
 	})
@@ -662,12 +664,16 @@ func (s *Server) handleInviteFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.Store.ClaimTOTPCounter(r.Context(), u.ID, counter)
-	s.grantAccess(r, u.ID, inv.Routes)
-	s.audit(r, u.Username, "user.joined", "accepted an invite from "+inv.CreatedBy)
+	if inv.Reset {
+		s.audit(r, u.Username, "user.reset_done", "used a reset link from "+inv.CreatedBy)
+	} else {
+		s.grantAccess(r, u.ID, inv.Routes)
+		s.audit(r, u.Username, "user.joined", "accepted an invite from "+inv.CreatedBy)
+	}
 
 	// On the sign-in domain, sign them straight in there.
 	signedIn := false
-	if rl, ok := s.portalRealm(r); ok {
+	if rl, ok := s.portalRealm(r); ok && !u.Disabled {
 		signedIn = s.startSession(w, r, u.ID, rl) == nil
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes, "signedIn": signedIn, "username": u.Username})

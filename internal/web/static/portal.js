@@ -271,7 +271,7 @@ async function invitePage() {
   catch (e) { return layout(h("h1", {}, "Invite not valid"), h("p", { class: "lede" }, cap(e.message))); }
   const pass = h("input", { type: "password", autocomplete: "new-password", "data-field": "password", minlength: 12 });
   const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", "data-field": "totpCode", maxlength: 6 });
-  const btn = h("button", { class: "btn primary", type: "submit" }, "Create account");
+  const btn = h("button", { class: "btn primary", type: "submit" }, inv.reset ? "Save new sign-in" : "Create account");
   const form = h("form", { novalidate: true },
     field("Username", h("input", { type: "text", value: inv.username, readonly: true, autocomplete: "username" })),
     field("Choose a password", pass, "At least 12 characters. A short sentence works well."),
@@ -283,13 +283,15 @@ async function invitePage() {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (pass.value.length < 12) return showError(form, { field: "password", message: "password must be at least 12 characters" });
-    busy(btn, true, "Creating…");
+    busy(btn, true, "Saving…");
     try {
       const r = await api("invite/finish", { token, password: pass.value, totpSecret: inv.totpSecret, totpCode: code.value });
       codesPage(r);
     } catch (e) { busy(btn, false); showError(form, e); }
   });
-  layout(h("h1", {}, "You're invited"), h("p", { class: "lede" }, "Set up your account to open the sites you've been given."), form);
+  layout(h("h1", {}, inv.reset ? "Reset your sign-in" : "You're invited"),
+    h("p", { class: "lede" }, inv.reset ? "Choose a new password and set up your authenticator app again. Your old password, authenticator and passkeys stop working."
+      : "Set up your account to open the sites you've been given."), form);
   pass.focus();
 }
 

@@ -368,3 +368,64 @@ func TestMemberChangesOwnPassword(t *testing.T) {
 		t.Fatalf("new password: %d", rec.Code)
 	}
 }
+
+func TestResetLink(t *testing.T) {
+	e := newEnv(t)
+	admin := e.client()
+	e.setup(admin)
+	e.enableSignIn()
+	samID, _, cookie := e.join(admin, "sam", nil)
+	e.signInPage("POST", "/.ryprox/api/tokens", cookie, map[string]any{"name": "x", "scope": "sites"}, visitor)
+
+	// Not for yourself, not for strangers, and only admins can make one.
+	if code, _ := admin.post("/api/people/1/reset", map[string]any{}); code != 400 {
+		t.Fatalf("self reset: %d", code)
+	}
+	if code, _ := admin.post("/api/people/999/reset", map[string]any{}); code != 404 {
+		t.Fatalf("unknown person: %d", code)
+	}
+	code, out := admin.post(fmt.Sprintf("/api/people/%d/reset", samID), map[string]any{})
+	if code != 201 || !strings.HasPrefix(out["url"].(string), "https://"+signInHost+"/.ryprox/invite#") {
+		t.Fatalf("create reset: %d %v", code, out)
+	}
+	token := strings.SplitN(out["url"].(string), "#", 2)[1]
+
+	// Until it's used, the old sign-in still works.
+	if rec := e.signInPage("GET", "/.ryprox/api/tokens", cookie, nil, visitor); rec.Code != 200 {
+		t.Fatalf("old session before reset: %d", rec.Code)
+	}
+	begin := decode(e.signInPage("POST", "/.ryprox/api/invite/begin", "", map[string]string{"token": token}, visitor))
+	if begin["username"] != "sam" || begin["reset"] != true {
+		t.Fatalf("begin: %v", begin)
+	}
+	secret := begin["totpSecret"].(string)
+	fin := e.signInPage("POST", "/.ryprox/api/invite/finish", "", map[string]string{"token": token, "password": "a whole new password",
+		"totpSecret": secret, "totpCode": mustCode(secret, 0)}, visitor)
+	if fin.Code != 200 || sessionCookie(fin) == "" {
+		t.Fatalf("finish: %d %s", fin.Code, fin.Body.String())
+	}
+	// Same person, same ID; old session and password are gone; the link is spent.
+	u, err := e.srv.Store.GetUserByUsername(t.Context(), "sam")
+	if err != nil || u.ID != samID {
+		t.Fatalf("user after reset: %+v %v", u, err)
+	}
+	if rec := e.signInPage("GET", "/.ryprox/api/tokens", cookie, nil, visitor); rec.Code != 401 {
+		t.Fatalf("old session after reset: %d", rec.Code)
+	}
+	if rec := e.signInPage("POST", "/.ryprox/api/login", "", map[string]string{"username": "sam", "password": memberPW}, visitor); rec.Code != 401 {
+		t.Fatalf("old password after reset: %d", rec.Code)
+	}
+	if rec := e.signInPage("POST", "/.ryprox/api/login", "", map[string]string{"username": "sam", "password": "a whole new password"}, visitor); rec.Code != 200 {
+		t.Fatalf("new password: %d", rec.Code)
+	}
+	if rec := e.signInPage("POST", "/.ryprox/api/invite/begin", "", map[string]string{"token": token}, visitor); rec.Code != 404 {
+		t.Fatalf("link reused: %d", rec.Code)
+	}
+	// A link for someone who was removed afterwards does nothing.
+	_, out = admin.post(fmt.Sprintf("/api/people/%d/reset", samID), map[string]any{})
+	token = strings.SplitN(out["url"].(string), "#", 2)[1]
+	admin.req("DELETE", fmt.Sprintf("/api/people/%d", samID), nil, nil)
+	if rec := e.signInPage("POST", "/.ryprox/api/invite/begin", "", map[string]string{"token": token}, visitor); rec.Code != 404 {
+		t.Fatalf("link for a removed person: %d", rec.Code)
+	}
+}

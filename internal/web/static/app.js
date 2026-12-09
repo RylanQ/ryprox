@@ -1545,16 +1545,16 @@ async function peoplePage() {
           h("thead", {}, h("tr", {}, ["Person", "Role", "Private sites", "Last signed in", ""].map((x) => h("th", { scope: "col" }, x)))),
           h("tbody", {}, d.people.map((p) => personRow(p, d.me, loadLists))))),
         d.invites.length ? h("section", { class: "section mt" },
-          h("header", {}, h("h2", {}, "Waiting to join")),
+          h("header", {}, h("h2", {}, "Links not used yet")),
           h("div", { class: "table-wrap" }, h("table", { class: "table" },
-            h("thead", {}, h("tr", {}, ["Username", "Role", "Invited by", "Expires", ""].map((x) => h("th", { scope: "col" }, x)))),
+            h("thead", {}, h("tr", {}, ["Username", "For", "Created by", "Expires", ""].map((x) => h("th", { scope: "col" }, x)))),
             h("tbody", {}, d.invites.map((i) => h("tr", {},
-              h("td", {}, i.username), h("td", {}, i.role === "admin" ? "Admin" : "Member"), h("td", {}, i.createdBy),
+              h("td", {}, i.username), h("td", {}, i.reset ? "Reset link" : i.role === "admin" ? "Admin" : "Member"), h("td", {}, i.createdBy),
               h("td", {}, fmtTime(i.expiresAt)),
               h("td", {}, h("button", { class: "btn small", type: "button", onclick: async () => {
-                try { await api("DELETE", `/api/invites/${i.id}`); toast("Invite cancelled."); loadLists(); }
+                try { await api("DELETE", `/api/invites/${i.id}`); toast("Link cancelled."); loadLists(); }
                 catch (e) { toast(e.message, "error"); }
-              } }, "Cancel invite")))))))) : null);
+              } }, "Cancel link")))))))) : null);
     };
 
     body.replaceChildren(
@@ -1587,6 +1587,17 @@ function personRow(p, me, reload) {
     h("td", {}, p.sites.length ? h("div", { class: "mono small-list" }, p.sites.map((x) => h("div", {}, x))) : h("span", { class: "muted" }, "None")),
     h("td", {}, ago(p.lastLoginAt)),
     h("td", {}, self ? null : h("div", { class: "row" },
+      h("button", { class: "btn small", type: "button", title: "For a forgotten password or lost authenticator", onclick: async () => {
+        if (!(await confirmDialog(`Reset ${p.username}'s sign-in?`,
+          "You get a one-time link, valid for 24 hours, where they choose a new password and set up their authenticator again. When they use it they're signed out everywhere and their passkeys are removed. Until then their current sign-in keeps working.", "Create reset link"))) return;
+        try {
+          const r = await api("POST", `/api/people/${p.id}/reset`, {});
+          await linkDialog(`Send this link to ${p.username}`, r.url || (location.origin + r.path),
+            r.https ? "It works once and expires in 24 hours. It won't be shown again. Send it somewhere only they can read." :
+              "This link only works from this computer, because there's no sign-in domain yet.");
+        } catch (e) { toast(e.message, "error"); }
+        reload();
+      } }, "Reset sign-in"),
       h("button", { class: "btn small", type: "button", onclick: () =>
         save({ disabled: !p.disabled }, p.disabled ? `${p.username} can sign in again.` : `${p.username} is disabled and signed out everywhere.`) },
         p.disabled ? "Enable" : "Disable"),
@@ -1596,6 +1607,21 @@ function personRow(p, me, reload) {
         catch (e) { toast(e.message, "error"); }
         reload();
       } }, "Remove"))));
+}
+
+// linkDialog shows a one-time link to copy.
+function linkDialog(title, link, note) {
+  return new Promise((resolve) => {
+    const input = h("input", { type: "text", readonly: true, value: link, class: "mono", "aria-label": title, onfocus: (e) => e.target.select() });
+    const dlg = h("dialog", { class: "dialog" },
+      h("h2", {}, title), h("p", { class: "muted" }, note),
+      h("div", { class: "row" }, input, h("button", { class: "btn", type: "button", onclick: () => copy(link) }, "Copy")),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: () => dlg.close() }, "Done")));
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(); });
+    document.body.append(dlg);
+    dlg.showModal();
+    input.focus();
+  });
 }
 
 async function editEmail(p, reload) {
@@ -1633,6 +1659,7 @@ const actionText = {
   "account.password": "Changed password", "account.recovery_codes": "Made new recovery codes",
   "session.revoke": "Signed out a device", "session.revoke_others": "Signed out other devices",
   "admin.reset": "Reset the admin account",
+  "user.reset": "Created a reset link", "user.reset_done": "Reset their sign-in",
   "user.invite": "Invited someone", "user.invite_cancel": "Cancelled an invite", "user.joined": "Joined",
   "user.update": "Changed someone's access", "user.delete": "Removed someone", "access.denied": "Was refused access",
 };

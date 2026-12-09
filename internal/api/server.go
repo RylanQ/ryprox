@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,9 +85,19 @@ type Server struct {
 
 	crowdsecLive crowdsec.Config // what the bouncer is running with
 
-	issuing    map[int64]bool      // certificates being issued right now
-	issueTried map[int64]time.Time // last attempt per certificate
-	mailSent   []time.Time         // recent emails, for the hourly limit
+	issuing    map[int64]bool       // certificates being issued right now
+	issueTried map[int64]time.Time  // last attempt per certificate
+	mailSent   []time.Time          // recent emails, for the hourly limit
+	alertSeen  map[string]time.Time // last alert per kind and subject
+	alertTimes []time.Time          // recent alerts, for the hourly limit
+
+	trusted atomic.Pointer[[]netip.Prefix] // proxies whose X-Forwarded-For is believed
+	latest  atomic.Pointer[string]         // newest released version, once known
+
+	// HTTPPort is the public HTTP port, used by the setup checker.
+	HTTPPort string
+	// UpdateURL overrides where the newest version is looked up (tests).
+	UpdateURL string
 
 	// Geo is the country database used by country rules (optional).
 	Geo *geo.DB
@@ -117,6 +128,7 @@ func New(ctx context.Context, s *Server) (setupCode string, err error) {
 	s.startCrowdSec(ctx)
 	s.startGeo(ctx)
 	s.loadStoredCerts(ctx)
+	s.loadTrusted(ctx)
 	n, err := s.Store.CountAdmins(ctx)
 	if err != nil {
 		return "", err
@@ -203,6 +215,18 @@ func (s *Server) Handler() http.Handler {
 	priv("PUT /api/console", s.handlePutConsole)
 	priv("GET /api/routes/{id}/host-key", s.handleRouteHostKey)
 	priv("DELETE /api/routes/{id}/host-key", s.handleForgetHostKey)
+	priv("GET /api/proxies", s.handleGetProxies)
+	priv("PUT /api/proxies", s.handlePutProxies)
+	priv("GET /api/update", s.handleGetUpdate)
+	priv("PUT /api/update", s.handlePutUpdate)
+	priv("GET /api/alerts", s.handleGetAlerts)
+	priv("PUT /api/alerts", s.handlePutAlerts)
+	priv("POST /api/alerts/test", s.handleTestAlert)
+	priv("GET /api/check", s.handleCheck)
+	priv("GET /api/routes/{id}/shares", s.handleListShares)
+	priv("POST /api/routes/{id}/shares", s.handleCreateShare)
+	priv("DELETE /api/shares/{id}", s.handleDeleteShare)
+	priv("POST /api/mail/share", s.handleMailShare)
 	priv("GET /api/owncerts", s.handleListOwnCerts)
 	priv("POST /api/owncerts", s.handleUploadCert)
 	priv("POST /api/owncerts/dns", s.handleCreateDNSCert)
@@ -450,6 +474,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID int
 func (s *Server) Cleanup(ctx context.Context) {
 	_ = s.Store.DeleteExpiredSessions(ctx, time.Now(), sessionIdle)
 	s.renewCerts(ctx)
+	_ = s.Store.DeleteDeadShares(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, p := range s.pending {

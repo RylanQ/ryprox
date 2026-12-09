@@ -483,7 +483,7 @@ func postWebhook(ctx context.Context, c alertConfig, kind, title, text string) e
 	if c.Format == "ntfy" {
 		req.Header.Set("Title", title)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the address is the webhook an admin saved in Settings
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

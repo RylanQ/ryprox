@@ -1,0 +1,32 @@
+#!/bin/bash
+# Fresh install of RyProx with the real installer, then the checks.
+set -u
+cd /root/vmtest
+MYIP=$(hostname -I | awk '{print $1}')
+mkdir -p "pub/$SECRET" "priv/$SECRET"
+R="pub/$SECRET/results.txt"
+echo "run started $(date -u +%FT%TZ) staging=$STAGING ip=$MYIP" > "$R"
+say() { echo "$*" >> "$R"; echo "$*" > /dev/console; }
+ufw allow 9000/tcp >/dev/null 2>&1
+pgrep -f "http.server 9000" >/dev/null || (cd pub && nohup python3 -m http.server 9000 >/dev/null 2>&1 &)
+
+say "waiting for DNS: login.$BASE -> $MYIP"
+for i in $(seq 1 120); do
+  [ "$(getent ahostsv4 "login.$BASE" | awk 'NR==1{print $1}')" = "$MYIP" ] && break
+  sleep 15
+done
+[ "$(getent ahostsv4 "login.$BASE" | awk 'NR==1{print $1}')" = "$MYIP" ] || { say "FAIL  DNS for login.$BASE does not point at $MYIP"; exit 1; }
+say "PASS  DNS points at this server"
+
+docker rm -f ryprox ryprox-guacd >/dev/null 2>&1; docker volume rm ryprox-data >/dev/null 2>&1
+curl -fsSL https://raw.githubusercontent.com/RylanQ/ryprox/main/install.sh -o install.sh
+stg=--no-staging; [ "$STAGING" = yes ] && stg=--staging
+start=$(date +%s)
+bash install.sh --docker --yes --version edge --signin-domain "login.$BASE" --email "$EMAIL" $stg --no-remote-desktop --publish 9100 > install.log 2>&1
+code=$?
+if [ $code = 0 ]; then say "PASS  installer finished in $(( $(date +%s) - start ))s"; else say "FAIL  installer exit $code: $(tail -3 install.log | tr '\n' ' ')"; exit 1; fi
+GW=$(docker inspect ryprox --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')
+ufw allow from 172.16.0.0/12 to any port 9000:9001 proto tcp >/dev/null 2>&1
+pkill -f "http.server 9001" 2>/dev/null
+(cd priv && nohup python3 -m http.server 9001 --bind "$GW" >/dev/null 2>&1 &)
+MYIP=$MYIP GW=$GW python3 src/vmtest/checks.py primary

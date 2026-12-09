@@ -23,6 +23,8 @@ type routeView struct {
 	store.Route
 	Health []proxy.TargetStatus `json:"health"`
 	Cert   certs.Status         `json:"cert"`
+	// PortError says why a forwarded port could not be opened on this server.
+	PortError string `json:"portError,omitempty"`
 }
 
 func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request, _ *store.User, _ *store.Session) {
@@ -32,11 +34,17 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request, _ *sto
 		return
 	}
 	health := s.Engine.Health()
+	portErrs := s.Engine.PortErrors()
 	out := make([]routeView, 0, len(routes))
 	for _, rt := range routes {
-		out = append(out, routeView{Route: scrub(rt), Health: health[rt.ID], Cert: s.Certs.Status(rt.Hostname)})
+		v := routeView{Route: scrub(rt), Health: health[rt.ID], PortError: portErrs[rt.ID]}
+		if !rt.Config.IsPort() {
+			v.Cert = s.Certs.Status(rt.Hostname)
+		}
+		out = append(out, v)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routes": out, "httpsEnabled": s.Certs.Enabled()})
+	geoLoaded := s.Geo != nil && s.Geo.Status().Loaded
+	writeJSON(w, http.StatusOK, map[string]any{"routes": out, "httpsEnabled": s.Certs.Enabled(), "countriesReady": geoLoaded})
 }
 
 // check is passed to the store so a change is only saved if the resulting
@@ -279,7 +287,7 @@ func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request, _ *s
 		out = append(out, row{s.Certs.Status(st.AuthHostname), "Sign-in page"})
 	}
 	for _, rt := range routes {
-		if rt.Enabled {
+		if rt.Enabled && !rt.Config.IsPort() {
 			out = append(out, row{s.Certs.Status(rt.Hostname), "Route"})
 		}
 	}

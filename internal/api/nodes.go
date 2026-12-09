@@ -138,6 +138,8 @@ func (s *Server) Reload(ctx context.Context) error {
 	}
 	// Settings kept outside the settings struct may have changed too.
 	s.startCrowdSec(ctx)
+	s.startGeo(ctx)
+	s.loadStoredCerts(ctx)
 	s.ssoCache.Range(func(k, _ any) bool { s.ssoCache.Delete(k); return true })
 	return s.Engine.Apply(routes)
 }

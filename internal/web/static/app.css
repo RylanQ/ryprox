@@ -114,11 +114,13 @@ p { margin: 0 0 .75rem; }
 .field { display: flex; flex-direction: column; gap: .3rem; margin-bottom: 1.1rem; }
 .field > span { font-weight: 600; font-size: .92rem; }
 .field .hint { font-size: .85rem; color: var(--muted); }
-input[type=text], input[type=password], input[type=email], input[type=url], input[type=number], select {
+input[type=text], input[type=password], input[type=email], input[type=url], input[type=number], select, textarea {
   width: 100%; padding: .55rem .7rem; border-radius: var(--radius-s);
   border: 1px solid var(--line); background: var(--panel);
 }
-input:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--focus); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--focus); }
+textarea { resize: vertical; min-height: 4.5rem; font-size: .85rem; }
+textarea[aria-invalid=true], select[aria-invalid=true] { border-color: var(--down); }
 input[aria-invalid=true] { border-color: var(--down); }
 .err { color: var(--down); font-size: .88rem; }
 .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
@@ -297,3 +299,14 @@ pre.secret { white-space: pre-wrap; margin: .4rem 0; }
 .switch input[type=radio]:checked::after { transform: none; background: var(--up); }
 .switch input:disabled { opacity: .55; cursor: not-allowed; }
 .switch input:focus-visible { outline: 2px solid var(--up); outline-offset: 2px; }
+
+/* certificates, traffic, settings additions */
+.two.even { grid-template-columns: 1fr 1fr; }
+.file-row { margin: -.6rem 0 1.1rem; font-size: .85rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+.tile { border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--panel); padding: 1rem 1.2rem; }
+.tile .big { font-size: 1.9rem; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.table.compact td, .table.compact th { padding: .35rem .6rem; font-size: .85rem; white-space: nowrap; }
+.table.compact td.path { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+.recent { max-height: 32rem; overflow-y: auto; }
+@media (max-width: 640px) { .two.even { grid-template-columns: 1fr; } }

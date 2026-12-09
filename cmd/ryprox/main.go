@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -20,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rylanq/ryprox/internal/backup"
 	"github.com/rylanq/ryprox/internal/config"
 	"github.com/rylanq/ryprox/internal/server"
 	"github.com/rylanq/ryprox/internal/store"
@@ -51,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return initCmd(args[1:], stdout, stderr)
 	case "reset-admin":
 		return resetAdmin(args[1:], stdout, stderr)
+	case "restore":
+		return restore(args[1:], os.Stdin, stdout, stderr)
 	case "healthcheck":
 		return healthcheck()
 	case "connect":
@@ -72,6 +76,7 @@ Commands:
   init          Pre-configure HTTPS and the dashboard domain (used by the installer)
   connect       Run a site connector: lets RyProx reach services on this network
   reset-admin   Remove the admin account so setup runs again (if you're locked out)
+  restore       Unpack a backup made in the dashboard into the data directory
   healthcheck   Exit 0 if RyProx is answering (used by Docker)
   version       Print version information
   help          Show this help
@@ -183,6 +188,48 @@ func resetAdmin(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(stdout, "Admin accounts removed. Restart RyProx; it will print a new setup code.")
+	return nil
+}
+
+// restore unpacks a backup file made on the dashboard's Settings page.
+func restore(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	data := fs.String("data", env("RYPROX_DATA", "./data"), "data directory (env RYPROX_DATA)")
+	force := fs.Bool("force", false, "replace the database already in the data directory")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(stderr, "Usage: ryprox restore [--data DIR] [--force] BACKUP-FILE")
+		_, _ = fmt.Fprintln(stderr, "The passphrase is read from RYPROX_BACKUP_PASSPHRASE, or asked for.")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return errors.New("give the backup file to restore")
+	}
+	raw, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	pass := os.Getenv("RYPROX_BACKUP_PASSPHRASE")
+	if pass == "" {
+		_, _ = fmt.Fprint(stdout, "Backup passphrase: ")
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return errors.New("no passphrase given")
+		}
+		pass = strings.TrimRight(line, "\r\n")
+	}
+	if err := os.MkdirAll(*data, 0o700); err != nil {
+		return err
+	}
+	files, err := backup.Unpack(raw, pass, *data, *force)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "Restored %d files into %s. Start RyProx (stop it first if it was running).\n", len(files), *data)
 	return nil
 }
 

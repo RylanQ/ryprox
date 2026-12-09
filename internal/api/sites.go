@@ -183,6 +183,9 @@ func (s *Server) checkSites(r *http.Request, rt *store.Route) error {
 	if k := rt.Config.Console; rt.Config.IsConsole() && k.Site != 0 {
 		ids[k.Site] = "console.site"
 	}
+	if rt.Config.IsPort() && rt.Config.Forward.Site != 0 {
+		ids[rt.Config.Forward.Site] = "forward.site"
+	}
 	for id, field := range ids {
 		ok, err := s.Store.SiteExists(r.Context(), id)
 		if err != nil {

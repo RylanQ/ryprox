@@ -22,6 +22,8 @@
 #                           make this server a follower of an existing RyProx (from its Settings → Servers)
 #   --remote-desktop | --no-remote-desktop
 #                           also install guacd, for Windows (RDP) and Mac (VNC) desktops in the browser
+#   --publish PORT[/udp]    with Docker: also open this port, for a TCP or UDP route (repeatable;
+#                           ports already open are kept when you update)
 #   --version vX.Y.Z        install a specific version (default: newest)
 #   --yes                   don't ask, use the answers given and the defaults
 #   --dry-run               show what would be done, change nothing
@@ -38,6 +40,7 @@ VOLUME=ryprox-data
 ADMIN_PORT=8081
 
 METHOD="" DOMAIN="" DASHBOARD="" EMAIL="" STAGING="" DESKTOP="" VERSION="" YES=0 DRY=0 FOLLOW="" FOLLOW_TOKEN=""
+PUBLISH=()
 GUACD_IMAGE="guacamole/guacd:1.6.0"
 GUACD_CONTAINER=ryprox-guacd
 NETWORK=ryprox-net
@@ -103,6 +106,9 @@ while [ $# -gt 0 ]; do
     --no-staging) STAGING=no ;;
     --follow) FOLLOW=${2:?--follow needs an address}; shift ;;
     --follow-token) FOLLOW_TOKEN=${2:?--follow-token needs a value}; shift ;;
+    --publish)
+      [[ ${2:-} =~ ^[0-9]{1,5}(/(tcp|udp))?$ ]] || die "--publish needs a port, like 25565 or 51820/udp"
+      PUBLISH+=("$2"); shift ;;
     --remote-desktop) DESKTOP=yes ;;
     --no-remote-desktop) DESKTOP=no ;;
     --version) VERSION=${2:?--version needs a value}; shift ;;
@@ -322,11 +328,22 @@ install_docker() {
     run docker run --rm -v "$VOLUME:/data" "$img" init --data /data "${INIT_ARGS[@]}"
   fi
 
+  # Ports for TCP and UDP routes: the ones asked for now, plus any the
+  # current container already has, so an update doesn't close them.
+  local extra=() spec
   if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+    while read -r spec; do
+      case $spec in 80/tcp|443/tcp|8081/tcp|"") ;; *) PUBLISH+=("$spec") ;; esac
+    done < <(docker port "$CONTAINER" 2>/dev/null | awk '{print $1}' | sort -u)
     run docker rm -f "$CONTAINER" >/dev/null
   fi
+  if [ ${#PUBLISH[@]} -gt 0 ]; then
+    while read -r spec; do
+      case $spec in */udp) extra+=(-p "${spec%/udp}:${spec%/udp}/udp") ;; *) extra+=(-p "${spec%/tcp}:${spec%/tcp}") ;; esac
+    done < <(printf '%s\n' "${PUBLISH[@]}" | sed 's|^\([0-9]*\)$|\1/tcp|' | sort -u)
+  fi
   run docker run -d --name "$CONTAINER" --restart unless-stopped \
-    -p 80:80 -p 443:443 -p "127.0.0.1:$ADMIN_PORT:8081" \
+    -p 80:80 -p 443:443 -p "127.0.0.1:$ADMIN_PORT:8081" ${extra[@]+"${extra[@]}"} \
     -v "$VOLUME:/data" --tmpfs /tmp:size=128m "${net_args[@]}" \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     "$img" >/dev/null

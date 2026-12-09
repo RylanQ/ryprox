@@ -49,6 +49,7 @@ type Manager struct {
 	follower bool   // certificates come from the primary; never use ACME
 	subdir   string // follower: the primary's certificate folder
 	loaded   map[string]*tls.Certificate
+	stored   []storedCert // uploaded or DNS-issued certificates, from the database
 }
 
 // followerCert serves a certificate synced from the primary, straight from
@@ -191,15 +192,7 @@ func (c *Manager) Configure(s store.Settings) {
 		c.m = nil
 		return
 	}
-	sub, dirURL := "letsencrypt", acme.LetsEncryptURL
-	var httpClient *http.Client
-	switch {
-	case c.customURL != "":
-		sub, dirURL, httpClient = "custom", c.customURL, c.customClient
-	case s.ACMEStaging:
-		// Keep test certificates apart so they're never served in production.
-		sub, dirURL = "letsencrypt-staging", stagingURL
-	}
+	sub, dirURL, httpClient := c.directoryLocked(s)
 	if c.follower && c.subdir != "" {
 		sub = c.subdir
 	}
@@ -225,6 +218,19 @@ func (c *Manager) Configure(s store.Settings) {
 	_ = c.m.HTTPHandler(nil)
 }
 
+// directoryLocked picks the ACME server and the folder its certificates and
+// account live in. The caller holds c.mu.
+func (c *Manager) directoryLocked(s store.Settings) (sub, dirURL string, httpClient *http.Client) {
+	switch {
+	case c.customURL != "":
+		return "custom", c.customURL, c.customClient
+	case s.ACMEStaging:
+		// Keep test certificates apart so they're never served in production.
+		return "letsencrypt-staging", stagingURL, nil
+	}
+	return "letsencrypt", acme.LetsEncryptURL, nil
+}
+
 func (c *Manager) current() *autocert.Manager {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -242,9 +248,18 @@ func (c *Manager) Enabled() bool { return c.current() != nil }
 
 // GetCertificate is used by the HTTPS listener.
 func (c *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	host := strings.TrimSuffix(strings.ToLower(hello.ServerName), ".")
+	if !onlyChallenge(hello) {
+		if cert := c.storedFor(host); cert != nil {
+			return cert, nil
+		}
+	}
 	m := c.current()
 	if m == nil {
 		return nil, errors.New("HTTPS is turned off")
+	}
+	if strings.HasPrefix(host, "*") {
+		return nil, errors.New("not a host name")
 	}
 	var cert *tls.Certificate
 	var err error
@@ -297,7 +312,7 @@ func (c *Manager) clearError(host string) {
 // Obtain requests a certificate for host in the background, so it's ready
 // before the first visitor arrives.
 func (c *Manager) Obtain(host string) {
-	if !c.Enabled() || !c.allowed(host) {
+	if !c.Enabled() || !c.allowed(host) || strings.HasPrefix(host, "*") || c.Covered(host) {
 		return
 	}
 	c.mu.Lock()
@@ -331,7 +346,8 @@ func (c *Manager) Obtain(host string) {
 // Status describes a hostname's certificate for the UI.
 type Status struct {
 	Host      string    `json:"host"`
-	State     string    `json:"state"` // "valid", "pending", "error", "off"
+	State     string    `json:"state"`  // "valid", "pending", "error", "off", "expired", "missing"
+	Stored    bool      `json:"stored"` // served from the Certificates page rather than fetched automatically
 	Issuer    string    `json:"issuer,omitempty"`
 	NotAfter  time.Time `json:"notAfter,omitzero"`
 	Staging   bool      `json:"staging"`
@@ -348,6 +364,20 @@ func (c *Manager) Status(host string) Status {
 	c.mu.RUnlock()
 
 	st := Status{Host: host, Staging: staging}
+	// A wildcard route is covered when a certificate names it exactly.
+	probe := strings.Replace(host, "*", "x", 1)
+	if cert := c.storedFor(probe); cert != nil {
+		st.State, st.Stored, st.Staging = "valid", true, false
+		st.Issuer, st.NotAfter = cert.Leaf.Issuer.CommonName, cert.Leaf.NotAfter
+		if time.Now().After(cert.Leaf.NotAfter) {
+			st.State = "expired"
+		}
+		return st
+	}
+	if strings.HasPrefix(host, "*") {
+		st.State, st.Staging = "missing", false
+		return st
+	}
 	if m == nil {
 		st.State = "off"
 		return st

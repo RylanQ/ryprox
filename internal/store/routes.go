@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -40,6 +41,31 @@ type RouteConfig struct {
 	ResponseHeaders []HeaderRule `json:"responseHeaders"`
 	HealthCheck     HealthCheck  `json:"healthCheck"`
 	Access          Access       `json:"access"`
+	Rules           IPRules      `json:"rules"`   // which addresses and countries may connect
+	Forward         Forward      `json:"forward"` // for tcp and udp routes
+}
+
+// IP rule modes.
+const (
+	RulesOff   = ""
+	RulesAllow = "allow" // only the listed addresses and countries
+	RulesBlock = "block" // everyone except the listed addresses and countries
+)
+
+// IPRules limits a route by the visitor's address or country. They are
+// checked before sign-in.
+type IPRules struct {
+	Mode      string   `json:"mode"`
+	Addresses []string `json:"addresses"` // addresses or ranges, e.g. 203.0.113.7 or 10.0.0.0/8
+	Countries []string `json:"countries"` // two-letter codes, e.g. DE
+}
+
+// Forward describes a tcp or udp route: RyProx listens on Port and passes
+// connections to Address unchanged.
+type Forward struct {
+	Port    int    `json:"port"`
+	Address string `json:"address"`        // host:port of the service
+	Site    int64  `json:"site,omitempty"` // tcp: reached through this site's tunnel
 }
 
 // Access modes.
@@ -76,7 +102,15 @@ const (
 	KindSSH      = "ssh" // a terminal in the browser
 	KindRDP      = "rdp" // a Windows desktop in the browser (needs guacd)
 	KindVNC      = "vnc" // a Mac or Linux desktop in the browser (needs guacd)
+	KindTCP      = "tcp" // a port passed through unchanged (databases, game servers, mail)
+	KindUDP      = "udp"
 )
+
+// IsPort reports whether the route forwards a raw port instead of a domain.
+func (c RouteConfig) IsPort() bool { return c.Kind == KindTCP || c.Kind == KindUDP }
+
+// PortKey is the name a tcp or udp route is saved under, e.g. "tcp:25565".
+func PortKey(kind string, port int) string { return kind + ":" + strconv.Itoa(port) }
 
 // IsConsole reports whether the route opens a terminal or desktop in the browser.
 func (c RouteConfig) IsConsole() bool {

@@ -24,6 +24,7 @@ import (
 	"github.com/rylanq/ryprox/internal/cluster"
 	"github.com/rylanq/ryprox/internal/console"
 	"github.com/rylanq/ryprox/internal/crowdsec"
+	"github.com/rylanq/ryprox/internal/geo"
 	"github.com/rylanq/ryprox/internal/health"
 	"github.com/rylanq/ryprox/internal/proxy"
 	"github.com/rylanq/ryprox/internal/secrets"
@@ -112,6 +113,10 @@ func Run(ctx context.Context, o Options) error {
 		return engine.HasHost(host)
 	}, log)
 	adm.Certs = cm
+	adm.Geo = geo.New(filepath.Join(o.DataDir, "geo"), log)
+	defer adm.Geo.Close()
+	engine.SetGeo(adm.Geo.Country)
+	engine.SetBlocked(bouncer.Blocked)
 	if follower != nil {
 		cm.SetFollower(true)
 		follower.Applied = func(certsChanged bool) {
@@ -161,7 +166,7 @@ func Run(ctx context.Context, o Options) error {
 		host := proxy.NormalizeHost(r.Host)
 		set := adm.Settings()
 		ownDomain := host != "" && (host == set.AdminHostname || host == set.AuthHostname)
-		if ownDomain || (cm.Enabled() && engine.IsHTTPSRedirect(host)) {
+		if (ownDomain && cm.Enabled()) || (cm.Serves(host) && engine.IsHTTPSRedirect(host)) {
 			redirectHTTPS(w, r, host, httpsPort)
 			return
 		}

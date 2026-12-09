@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +48,7 @@ func NormalizeHostname(field, h string) (string, error) {
 	case strings.ContainsAny(h, "/?#"):
 		return "", fieldErr(field, "enter just the domain, without a path")
 	case strings.Contains(h, "*"):
-		return "", fieldErr(field, "wildcard domains are not supported yet")
+		return "", fieldErr(field, "a wildcard can't be used here")
 	case strings.Contains(h, ":"):
 		return "", fieldErr(field, "enter the domain without a port")
 	case net.ParseIP(h) != nil:
@@ -68,6 +70,128 @@ func NormalizeHostname(field, h string) (string, error) {
 		}
 	}
 	return h, nil
+}
+
+// NormalizeRouteHostname checks a route's domain. Unlike other domains it
+// may be a wildcard such as *.example.com, which matches every name one
+// level below example.com.
+func NormalizeRouteHostname(h string) (string, error) {
+	h = strings.ToLower(strings.TrimSpace(h))
+	rest, wild := strings.CutPrefix(h, "*.")
+	if !wild {
+		return NormalizeHostname("hostname", h)
+	}
+	rest, err := NormalizeHostname("hostname", rest)
+	if err != nil {
+		return "", err
+	}
+	if strings.Count(rest, ".") < 1 {
+		return "", fieldErr("hostname", "a wildcard needs a full domain after it, like *.example.com")
+	}
+	return "*." + rest, nil
+}
+
+// MaxRuleEntries caps the addresses and countries in one route's rules.
+const MaxRuleEntries = 500
+
+func normalizeRules(in store.IPRules) (store.IPRules, error) {
+	out := store.IPRules{Mode: in.Mode, Addresses: []string{}, Countries: []string{}}
+	switch in.Mode {
+	case store.RulesOff:
+		return out, nil
+	case store.RulesAllow, store.RulesBlock:
+	default:
+		return out, fieldErr("rules.mode", "choose allow or block")
+	}
+	if len(in.Addresses)+len(in.Countries) > MaxRuleEntries {
+		return out, fieldErr("rules.addresses", "too many entries (at most %d)", MaxRuleEntries)
+	}
+	seen := map[string]bool{}
+	for _, a := range in.Addresses {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		var norm string
+		if strings.Contains(a, "/") {
+			p, err := netip.ParsePrefix(a)
+			if err != nil {
+				return out, fieldErr("rules.addresses", "%q is not an address or a range like 10.0.0.0/8", a)
+			}
+			norm = p.Masked().String()
+		} else {
+			ip, err := netip.ParseAddr(a)
+			if err != nil {
+				return out, fieldErr("rules.addresses", "%q is not an address or a range like 10.0.0.0/8", a)
+			}
+			norm = ip.Unmap().String()
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out.Addresses = append(out.Addresses, norm)
+		}
+	}
+	for _, c := range in.Countries {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if c == "" {
+			continue
+		}
+		if len(c) != 2 || c[0] < 'A' || c[0] > 'Z' || c[1] < 'A' || c[1] > 'Z' {
+			return out, fieldErr("rules.countries", "%q is not a two-letter country code like DE", c)
+		}
+		if !seen[c] {
+			seen[c] = true
+			out.Countries = append(out.Countries, c)
+		}
+	}
+	if len(out.Addresses)+len(out.Countries) == 0 {
+		if in.Mode == store.RulesAllow {
+			return out, fieldErr("rules.addresses", "list at least one address or country, or nobody could connect")
+		}
+		out.Mode = store.RulesOff
+	}
+	return out, nil
+}
+
+// normalizePort checks a tcp or udp route. Its saved name comes from the
+// kind and port, e.g. "tcp:25565".
+func normalizePort(r *store.Route) error {
+	c := &r.Config
+	f := c.Forward
+	if f.Port < 1 || f.Port > 65535 {
+		return fieldErr("forward.port", "enter a port between 1 and 65535")
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(f.Address))
+	if err != nil || host == "" {
+		return fieldErr("forward.address", "enter the service's address and port, like 192.168.1.20:25565")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fieldErr("forward.address", "enter the service's address and port, like 192.168.1.20:25565")
+	}
+	if strings.ContainsAny(host, " /\\@?#") || len(host) > 253 {
+		return fieldErr("forward.address", "enter the service's address and port, like 192.168.1.20:25565")
+	}
+	f.Address = net.JoinHostPort(strings.ToLower(host), port)
+	if f.Site < 0 || (f.Site != 0 && c.Kind == store.KindUDP) {
+		return fieldErr("forward.site", "UDP can't go through a site; only TCP can")
+	}
+	if c.Access.Mode != store.AccessPublic {
+		// A raw port has nowhere to show a sign-in page. Saving one is an
+		// explicit decision to open it, like making a route public.
+		return fieldErr("access.mode", "a forwarded port can't ask people to sign in; confirm that it is open to everyone (limit it with address rules)")
+	}
+	if c.RateLimit.RequestsPerMinute < 0 || c.RateLimit.RequestsPerMinute > 1_000_000 {
+		return fieldErr("rateLimit.requestsPerMinute", "enter a number between 0 (no limit) and 1000000")
+	}
+	if c.ExpiresAt != nil {
+		t := c.ExpiresAt.UTC().Truncate(time.Second)
+		c.ExpiresAt = &t
+	}
+	r.Hostname = store.PortKey(c.Kind, f.Port)
+	*c = store.RouteConfig{Kind: c.Kind, Forward: f, Rules: c.Rules, RateLimit: c.RateLimit, ExpiresAt: c.ExpiresAt,
+		Access: store.Access{Mode: store.AccessPublic, Users: []int64{}}, Targets: []store.Target{}, Paths: []store.PathRule{},
+		RequestHeaders: []store.HeaderRule{}, ResponseHeaders: []store.HeaderRule{}}
+	return nil
 }
 
 // NormalizeTargetURL checks a backend address like "http://10.0.0.5:8080".
@@ -159,13 +283,21 @@ func normalizeHeaderRules(field string, rules []store.HeaderRule) ([]store.Heade
 
 // NormalizeRoute validates a route in place and fills in defaults.
 func NormalizeRoute(r *store.Route) error {
-	h, err := NormalizeHostname("hostname", r.Hostname)
+	c := &r.Config
+	var err error
+	if c.Rules, err = normalizeRules(c.Rules); err != nil {
+		return err
+	}
+	if c.IsPort() {
+		return normalizePort(r)
+	}
+	c.Forward = store.Forward{}
+	h, err := NormalizeRouteHostname(r.Hostname)
 	if err != nil {
 		return err
 	}
 	r.Hostname = h
 
-	c := &r.Config
 	switch c.Kind {
 	case "", store.KindProxy:
 		c.Kind = store.KindProxy

@@ -198,6 +198,7 @@ function render() {
   if (path === "/activity") return activityPage();
   if (path === "/import") return importPage();
   if (path === "/sites") return sitesPage();
+  if (path === "/traffic") return trafficPage();
   return routesPage();
 }
 
@@ -219,6 +220,7 @@ function shell(current, ...content) {
         link("#/people", "People", "people"),
         link("#/sites", "Sites", "sites"),
         link("#/certificates", "Certificates", "certs"),
+        link("#/traffic", "Traffic", "traffic"),
         link("#/activity", "Activity", "activity"),
         link("#/settings", "Settings", "settings"),
         link("#/account", "My account", "account")),
@@ -423,8 +425,13 @@ function wireState(route) {
   if (up) return "up";
   return "unknown";
 }
+const isPort = (r) => r.config.kind === "tcp" || r.config.kind === "udp";
+const routeName = (r) => (isPort(r) ? `${r.config.kind.toUpperCase()} port ${r.config.forward.port}` : r.hostname);
 function certPill(c, httpsOn) {
-  if (!httpsOn) return h("span", { class: "pill" }, "HTTP");
+  if (c.state === "missing") {
+    return h("a", { class: "pill bad", href: "#/certificates", title: "A wildcard domain needs a certificate from the Certificates page" }, "Needs a certificate");
+  }
+  if (!httpsOn && !c.stored) return h("span", { class: "pill" }, "HTTP");
   const map = {
     valid: ["ok", c.staging ? "Test certificate" : "HTTPS"],
     pending: ["wait", "Getting certificate"],
@@ -439,6 +446,17 @@ function accessPill(a) {
   if (a && a.mode === "public") return h("span", { class: "pill wait", title: "Anyone on the internet can open this site" }, "Public");
   const n = (a && a.users ? a.users.length : 0);
   return h("span", { class: "pill ok", title: "Only chosen people, after signing in" }, n === 1 ? "Private · 1 person" : `Private · ${n} people`);
+}
+
+function portPill(r) {
+  if (r.portError) return h("span", { class: "pill bad", title: r.portError }, "Port not open");
+  return h("span", { class: "pill wait", title: "No sign-in: anyone who can reach this server can connect, unless address rules say otherwise" }, "Open port");
+}
+function rulesPill(rules) {
+  if (!rules || !rules.mode) return null;
+  const n = (rules.addresses || []).length + (rules.countries || []).length;
+  return h("span", { class: "pill", title: rules.mode === "allow" ? "Only listed addresses and countries can connect" : "Listed addresses and countries are blocked" },
+    rules.mode === "allow" ? `Allow list · ${n}` : `Block list · ${n}`);
 }
 
 async function routesPage() {
@@ -475,12 +493,12 @@ function routeRow(r, httpsOn, reload) {
   const ws = wireState(r);
   const scheme = httpsOn ? "https" : "http";
   const health = Object.fromEntries((r.health || []).map((x) => [x.url, x]));
-  const sw = h("input", { type: "checkbox", role: "switch", checked: r.enabled, "aria-label": `Route ${r.hostname} on` });
+  const sw = h("input", { type: "checkbox", role: "switch", checked: r.enabled, "aria-label": `Route ${routeName(r)} on` });
   sw.addEventListener("change", async () => {
     sw.disabled = true;
     try {
       await api("POST", `/api/routes/${r.id}/enabled`, { enabled: sw.checked });
-      toast(sw.checked ? `${r.hostname} is on` : `${r.hostname} is off`);
+      toast(sw.checked ? `${routeName(r)} is on` : `${routeName(r)} is off`);
       reload();
     } catch (e) { sw.checked = !sw.checked; toast(e.message, "error"); }
     finally { sw.disabled = false; }
@@ -489,13 +507,15 @@ function routeRow(r, httpsOn, reload) {
   return h("div", { class: "wire-row" + (r.enabled ? "" : " off") },
     h("label", { class: "switch m0" }, sw),
     h("div", { class: "host" },
-      h("a", { href: `${scheme}://${r.hostname}`, target: "_blank", rel: "noopener noreferrer" }, r.hostname),
-      h("div", { class: "meta" }, certPill(r.cert, httpsOn), " ", accessPill(r.config.access), " ",
+      isPort(r) || r.hostname.startsWith("*") ? h("span", {}, routeName(r))
+        : h("a", { href: `${r.cert.stored ? "https" : scheme}://${r.hostname}`, target: "_blank", rel: "noopener noreferrer" }, r.hostname),
+      h("div", { class: "meta" }, isPort(r) ? portPill(r) : [certPill(r.cert, httpsOn), " ", accessPill(r.config.access)], " ", rulesPill(r.config.rules), " ",
         r.config.expiresAt ? h("span", { class: "pill " + (new Date(r.config.expiresAt) < new Date() ? "bad" : "wait"), title: fmtTime(r.config.expiresAt) },
           new Date(r.config.expiresAt) < new Date() ? "Expired" : "Until " + new Date(r.config.expiresAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })) : null, " ",
         r.config.targets.length > 1 ? (r.config.loadBalancing === "failover" ? "Failover" : "Load balanced") : "")),
     h("div", { class: "wire", "data-state": ws, role: "img", "aria-label": stateLabel, title: stateLabel }),
-    ["ssh", "rdp", "vnc"].includes(r.config.kind)
+    isPort(r) ? h("ul", { class: "targets", "aria-label": "Service" }, h("li", {}, "→ ", r.config.forward.address))
+      : ["ssh", "rdp", "vnc"].includes(r.config.kind)
       ? h("ul", { class: "targets", "aria-label": "Machine" }, h("li", {}, { ssh: "Terminal", rdp: "Windows desktop", vnc: "Desktop" }[r.config.kind], " · ", r.config.console.address))
       : r.config.kind === "redirect"
       ? h("ul", { class: "targets", "aria-label": "Redirect" }, h("li", {}, "→ ", r.config.redirect.to, r.config.redirect.keepPath ? "/…" : ""))
@@ -522,15 +542,19 @@ function defaultRoute() {
       httpsRedirect: true, preserveHost: false, requestHeaders: [], responseHeaders: [],
       healthCheck: { enabled: false, path: "/", intervalSeconds: 15 },
       access: { mode: "private", users: [] },
+      rules: { mode: "", addresses: [], countries: [] },
+      forward: { port: 0, address: "", site: 0 },
     },
   };
 }
 
 async function routeEditor(id) {
   let route = defaultRoute();
-  let people, settings;
+  let people, settings, geo;
   let sites = [];
-  try { [people, settings, { sites }] = await Promise.all([api("GET", "/api/people"), api("GET", "/api/settings"), api("GET", "/api/sites")]); } catch { return; }
+  try {
+    [people, settings, { sites }, geo] = await Promise.all([api("GET", "/api/people"), api("GET", "/api/settings"), api("GET", "/api/sites"), api("GET", "/api/geo")]);
+  } catch { return; }
   const siteSelect = (value, label) => h("select", { "aria-label": label || "Reached" },
     h("option", { value: "0" }, "Directly"),
     sites.map((x) => h("option", { value: String(x.id), selected: x.id === value }, `Through ${x.name}`)));
@@ -550,6 +574,8 @@ async function routeEditor(id) {
       route.config.redirect = route.config.redirect?.to ? route.config.redirect : { to: "", code: 301, keepPath: true };
       route.config.rateLimit ||= { requestsPerMinute: 0 };
       route.config.console ||= { address: "", username: "", auth: "" };
+      route.config.rules ||= { mode: "", addresses: [], countries: [] };
+      route.config.forward ||= { port: 0, address: "", site: 0 };
       if (!route.config.targets?.length) route.config.targets = [{ url: "" }];
     } catch { return; }
   }
@@ -557,7 +583,7 @@ async function routeEditor(id) {
   const form = h("form", { novalidate: true });
 
   // Basics
-  const host = h("input", { type: "text", "data-field": "hostname", value: route.hostname, placeholder: "app.example.com", spellcheck: "false", class: "mono", autocapitalize: "off" });
+  const host = h("input", { type: "text", "data-field": "hostname", value: isPort(route) ? "" : route.hostname, placeholder: "app.example.com", spellcheck: "false", class: "mono", autocapitalize: "off" });
   const enabled = toggle("Route is on", "Turn off to stop serving this domain without deleting the route.", route.enabled);
 
   // Access: private by default (zero trust); public is an explicit choice.
@@ -680,7 +706,40 @@ async function routeEditor(id) {
   const kindSSH = h("input", { type: "radio", name: "kind", value: "ssh", checked: c.kind === "ssh" });
   const kindRDP = h("input", { type: "radio", name: "kind", value: "rdp", checked: c.kind === "rdp" });
   const kindVNC = h("input", { type: "radio", name: "kind", value: "vnc", checked: c.kind === "vnc" });
-  const kindOf = () => [kindProxy, kindRedirect, kindSSH, kindRDP, kindVNC].find((x) => x.checked)?.value || "proxy";
+  const kindTCP = h("input", { type: "radio", name: "kind", value: "tcp", checked: c.kind === "tcp" });
+  const kindUDP = h("input", { type: "radio", name: "kind", value: "udp", checked: c.kind === "udp" });
+  const kinds = [kindProxy, kindRedirect, kindSSH, kindRDP, kindVNC, kindTCP, kindUDP];
+  const kindOf = () => kinds.find((x) => x.checked)?.value || "proxy";
+
+  // Forwarded port (TCP / UDP)
+  const fPort = h("input", { type: "number", min: 1, max: 65535, "data-field": "forward.port", value: c.forward.port || "" });
+  const fAddr = h("input", { type: "text", "data-field": "forward.address", value: c.forward.address || "", placeholder: "192.168.1.20:25565", spellcheck: "false", autocapitalize: "off", class: "mono" });
+  const fSite = sites.length ? siteSelect(c.forward.site || 0, "How RyProx reaches this service") : null;
+  if (fSite) fSite.dataset.field = "forward.site";
+  const fSiteWrap = fSite ? field("Reached", fSite, "Directly, or through a site connector for a service on another network.") : null;
+  const forwardSection = h("section", { class: "section" },
+    h("header", {}, h("h2", {}, "Port"), h("p", {}, "RyProx listens on a port and passes every connection to your service unchanged. For things that aren't websites, like game servers, databases or mail.")),
+    h("div", { class: "two even" }, field("Port on this server", fPort, "With the Docker install, open it by running the installer again with --publish and this port."),
+      field("Service address", fAddr, "Its address and port on your network.")),
+    fSiteWrap,
+    h("div", { class: "warn-inline flush0" }, "A forwarded port has no sign-in: anyone who can reach this server can connect. Limit it under Addresses and countries below."));
+
+  // Address and country rules
+  const ru = c.rules;
+  const ruMode = h("select", { "data-field": "rules.mode" },
+    h("option", { value: "" }, "Everyone (no rules)"),
+    h("option", { value: "allow" }, "Only the addresses and countries listed"),
+    h("option", { value: "block" }, "Everyone except those listed"));
+  ruMode.value = ru.mode || "";
+  const ruAddr = h("textarea", { rows: 3, "data-field": "rules.addresses", class: "mono", spellcheck: "false", placeholder: "203.0.113.7\n10.0.0.0/8" });
+  ruAddr.value = (ru.addresses || []).join("\n");
+  const ruCountries = h("input", { type: "text", "data-field": "rules.countries", value: (ru.countries || []).join(", "), placeholder: "DE, FR, NL", spellcheck: "false", class: "mono" });
+  const ruFields = h("div", { hidden: !ru.mode },
+    field("Addresses", ruAddr, "One per line: single addresses, or ranges like 10.0.0.0/8."),
+    field("Countries", ruCountries, "Two-letter codes separated by commas."),
+    geo.status.loaded ? null : h("div", { class: "warn-inline flush" }, "Country rules need the country database, which isn't set up yet. ",
+      h("a", { href: "#/settings" }, "Set it up in Settings"), "."));
+  ruMode.addEventListener("change", () => { ruFields.hidden = !ruMode.value; });
 
   // Console (SSH / RDP / VNC)
   const k = c.console;
@@ -780,8 +839,8 @@ async function routeEditor(id) {
 
   form.append(
     h("section", { class: "section" },
-      h("header", {}, h("h2", {}, "Domain")),
-      field("Domain name", host, "Point this domain's DNS at this server first."),
+      h("header", {}, h("h2", { id: "route-head" }, "Domain")),
+      h("div", { class: "web-only" }, field("Domain name", host, "Point this domain's DNS at this server first. *.example.com covers every name directly under example.com.")),
       enabled),
     h("section", { class: "section" },
       h("header", {}, h("h2", {}, "What it does")),
@@ -789,9 +848,11 @@ async function routeEditor(id) {
       h("label", { class: "switch" }, kindRedirect, h("span", {}, h("b", {}, "Redirect to another address"), h("small", {}, "For example www.example.com to example.com."))),
       h("label", { class: "switch" }, kindSSH, h("span", {}, h("b", {}, "Terminal (SSH)"), h("small", {}, "A command line on a server, in the browser."))),
       h("label", { class: "switch" }, kindRDP, h("span", {}, h("b", {}, "Windows desktop (RDP)"), h("small", {}, "Needs guacd; see Settings."))),
-      h("label", { class: "switch" }, kindVNC, h("span", {}, h("b", {}, "Mac or Linux desktop (VNC)"), h("small", {}, "macOS Screen Sharing or any VNC server. Needs guacd.")))),
-    redirectSection, consoleSection,
-    h("section", { class: "section" },
+      h("label", { class: "switch" }, kindVNC, h("span", {}, h("b", {}, "Mac or Linux desktop (VNC)"), h("small", {}, "macOS Screen Sharing or any VNC server. Needs guacd."))),
+      h("label", { class: "switch" }, kindTCP, h("span", {}, h("b", {}, "Forward a TCP port"), h("small", {}, "Not a website: a database, a game server, mail. No domain and no sign-in."))),
+      h("label", { class: "switch" }, kindUDP, h("span", {}, h("b", {}, "Forward a UDP port"), h("small", {}, "For games, VoIP and VPNs that use UDP.")))),
+    redirectSection, consoleSection, forwardSection,
+    h("section", { class: "section web-only" },
       h("header", {}, h("h2", {}, "Who can open this site?"), h("p", {}, "RyProx checks every request. People must sign in with their password and authenticator code.")),
       h("label", { class: "switch" }, accessPrivate, h("span", {}, h("b", {}, "Only people I choose"), h("small", {}, "Recommended. Everyone else gets a sign-in page."))),
       peopleList, noOne, httpsNote, invitePeople,
@@ -813,6 +874,9 @@ async function routeEditor(id) {
     h("section", { class: "section proxy-only" },
       h("header", {}, h("h2", {}, "Options")),
       redirect, ws, preserve, skip, skipWarn),
+    h("section", { class: "section" },
+      h("header", {}, h("h2", {}, "Addresses and countries"), h("p", {}, "Optional. Checked before anything else, including sign-in.")),
+      field("Who can connect", ruMode), ruFields),
     h("section", { class: "section" },
       h("header", {}, h("h2", {}, "Limits")),
       field("Requests per minute from one address", rate, "0 means no limit. Visitors over the limit are asked to wait."),
@@ -849,12 +913,18 @@ async function routeEditor(id) {
     redirectSection.hidden = kind !== "redirect";
     consoleSection.hidden = !["ssh", "rdp", "vnc"].includes(kind);
     form.querySelectorAll(".proxy-only").forEach((el) => { el.hidden = kind !== "proxy"; });
+    const port = kind === "tcp" || kind === "udp";
+    forwardSection.hidden = !port;
+    form.querySelector("#route-head").textContent = port ? "Route" : "Domain";
+    form.querySelectorAll(".web-only").forEach((el) => { el.hidden = port; });
+    if (fSiteWrap) fSiteWrap.hidden = kind !== "tcp";
+    rate.closest(".field").querySelector("span").textContent = port ? "New connections per minute from one address" : "Requests per minute from one address";
     const isConsole = !consoleSection.hidden;
     accessPublic.disabled = isConsole;
     if (isConsole && accessPublic.checked) { accessPrivate.checked = true; syncPeople(); syncRedirect(); }
     if (isConsole) syncConsole();
   };
-  [kindProxy, kindRedirect, kindSSH, kindRDP, kindVNC].forEach((x) => x.addEventListener("change", syncKind));
+  kinds.forEach((x) => x.addEventListener("change", syncKind));
   syncKind();
 
   form.addEventListener("submit", async (ev) => {
@@ -885,12 +955,18 @@ async function routeEditor(id) {
           mode: accessPublic.checked ? "public" : "private",
           users: [...peopleList.querySelectorAll("input:checked")].map((i) => Number(i.value)),
         },
+        rules: { mode: ruMode.value, addresses: ruAddr.value.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean),
+          countries: ruCountries.value.split(/[\s,]+/).filter(Boolean) },
+        forward: { port: Number(fPort.value) || 0, address: fAddr.value.trim(), site: kindOf() === "tcp" && fSite ? Number(fSite.value) : 0 },
       },
     };
+    const portKind = isPort(body);
+    // A forwarded port can't show a sign-in page; saving one opens it.
+    if (portKind) body.config.access = { mode: "public", users: [] };
     busy(saveBtn, true, "Saving…");
     try {
       await api(id == null ? "POST" : "PUT", id == null ? "/api/routes" : `/api/routes/${id}`, body);
-      toast(id == null ? `Route added. ${body.hostname.trim().toLowerCase()} is live.` : "Changes saved and live.");
+      toast(id != null ? "Changes saved and live." : portKind ? `Port ${body.config.forward.port} is open.` : `Route added. ${body.hostname.trim().toLowerCase()} is live.`);
       go("#/");
     } catch (e) {
       busy(saveBtn, false);
@@ -908,7 +984,7 @@ async function routeEditor(id) {
   });
 
   delBtn?.addEventListener("click", async () => {
-    if (!(await confirmDialog("Delete this route?", `${route.hostname} will stop working straight away.`, "Delete route"))) return;
+    if (!(await confirmDialog("Delete this route?", `${routeName(route)} will stop working straight away.`, "Delete route"))) return;
     try {
       await api("DELETE", `/api/routes/${id}`);
       toast("Route deleted.");
@@ -918,7 +994,7 @@ async function routeEditor(id) {
 
   shell("routes",
     h("div", { class: "page-head" }, h("div", {},
-      h("h1", {}, id == null ? "Add route" : route.hostname),
+      h("h1", {}, id == null ? "Add route" : routeName(route)),
       h("p", { class: "lede" }, id == null ? "Send a domain to a service on your network." : "Edit where this domain goes and how."))),
     form);
   (id == null ? host : saveBtn).focus();
@@ -929,8 +1005,10 @@ async function certificatesPage() {
   const body = h("div", { "aria-busy": "true" });
   shell("certs",
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Certificates"),
-      h("p", { class: "lede" }, "RyProx gets a free certificate from Let's Encrypt for each domain and renews it automatically."))),
-    body);
+      h("p", { class: "lede" }, "RyProx gets a free certificate from Let's Encrypt for each domain and renews it automatically. Wildcard domains, and certificates you bring yourself, are added further down."))),
+    body,
+    h("section", { class: "section mt-l" }, h("header", {}, h("h2", {}, "Your certificates"),
+      h("p", {}, "Used before automatic ones for every domain they cover. A wildcard route such as *.example.com needs one of these.")), ownCertsBox()));
   const load = async () => {
     let d;
     try { d = await api("GET", "/api/certificates"); } catch { return; }
@@ -1097,6 +1175,12 @@ async function settingsPage(account) {
       h("p", {}, "SSH works out of the box. Windows (RDP) and Mac/VNC desktops go through guacd, Apache Guacamole's connection service, which runs next to RyProx.")), rdBox),
     h("section", { class: "section" }, h("header", {}, h("h2", {}, "CrowdSec"),
       h("p", {}, "Block addresses that CrowdSec has banned, on every site and the sign-in page.")), csBox),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Email"),
+      h("p", {}, "Lets you email invite and reset links from the People page. RyProx sends nothing else.")), mailEditor()),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Country database"),
+      h("p", {}, "Needed for country rules on routes. Each server downloads its own copy and refreshes it weekly.")), geoEditor()),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Backup"),
+      h("p", {}, "One encrypted file with the database, the secret key and the certificates.")), backupBox()),
     h("section", { class: "section" }, h("header", {}, h("h2", {}, "Single sign-on"),
       h("p", {}, "Let people sign in to private sites with Google, Microsoft, Authentik or another OpenID Connect provider. Only people whose email you've set on the People page can sign in this way.")), ssoBox),
     h("p", { class: "muted" }, `RyProx ${state.version}`));
@@ -1486,6 +1570,24 @@ function describeUA(ua) {
 }
 
 // ---------- people ----------
+// Set by the People page: whether links can be emailed.
+let mailSetup = null;
+// emailLinkRow offers to email a freshly created invite or reset link.
+function emailLinkRow(link, reset, to) {
+  if (!link || !mailSetup?.config?.host || !mailSetup.canLink) return null;
+  const input = h("input", { type: "email", value: to, placeholder: "name@example.com", "aria-label": "Email address", autocomplete: "off" });
+  const btn = h("button", { class: "btn", type: "button" }, "Email it");
+  btn.addEventListener("click", async () => {
+    busy(btn, true, "Sending…");
+    try {
+      await api("POST", "/api/mail/link", { to: input.value.trim(), url: link, reset });
+      toast(`Sent to ${input.value.trim()}.`);
+      busy(btn, false, "Send again");
+    } catch (e) { busy(btn, false); toast(capitalise(e.message), "error"); }
+  });
+  return h("div", { class: "row mt" }, input, btn);
+}
+
 async function peoplePage() {
   const body = h("div", { "aria-busy": "true" });
   shell("people",
@@ -1495,7 +1597,7 @@ async function peoplePage() {
 
   const load = async () => {
     let data, routes;
-    try { [data, routes] = await Promise.all([api("GET", "/api/people"), api("GET", "/api/routes")]); } catch { return; }
+    try { [data, routes, mailSetup] = await Promise.all([api("GET", "/api/people"), api("GET", "/api/routes"), api("GET", "/api/mail")]); } catch { return; }
     body.removeAttribute("aria-busy");
     const privateRoutes = routes.routes.filter((r) => !r.config.access || r.config.access.mode !== "public");
 
@@ -1527,6 +1629,7 @@ async function peoplePage() {
           h("p", {}, h("b", {}, `Send this link to ${r.invite.username}.`), " It works once and expires in 7 days. It won't be shown again."),
           h("div", { class: "row" }, h("input", { type: "text", readonly: true, value: link, class: "mono", "aria-label": "Invite link", onfocus: (e) => e.target.select() }),
             h("button", { class: "btn", type: "button", onclick: () => copy(link) }, "Copy")),
+          emailLinkRow(link, false, ""),
           r.https ? null : h("p", { class: "warn-inline flush0" },
             "This link only works from this computer, because there's no sign-in domain yet. Turn on automatic HTTPS and set a sign-in domain in Settings, then create a new invite.")));
         name.value = "";
@@ -1594,7 +1697,7 @@ function personRow(p, me, reload) {
           const r = await api("POST", `/api/people/${p.id}/reset`, {});
           await linkDialog(`Send this link to ${p.username}`, r.url || (location.origin + r.path),
             r.https ? "It works once and expires in 24 hours. It won't be shown again. Send it somewhere only they can read." :
-              "This link only works from this computer, because there's no sign-in domain yet.");
+              "This link only works from this computer, because there's no sign-in domain yet.", emailLinkRow(r.url, true, p.email || ""));
         } catch (e) { toast(e.message, "error"); }
         reload();
       } }, "Reset sign-in"),
@@ -1610,12 +1713,13 @@ function personRow(p, me, reload) {
 }
 
 // linkDialog shows a one-time link to copy.
-function linkDialog(title, link, note) {
+function linkDialog(title, link, note, extra) {
   return new Promise((resolve) => {
     const input = h("input", { type: "text", readonly: true, value: link, class: "mono", "aria-label": title, onfocus: (e) => e.target.select() });
     const dlg = h("dialog", { class: "dialog" },
       h("h2", {}, title), h("p", { class: "muted" }, note),
       h("div", { class: "row" }, input, h("button", { class: "btn", type: "button", onclick: () => copy(link) }, "Copy")),
+      extra,
       h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: () => dlg.close() }, "Done")));
     dlg.addEventListener("close", () => { dlg.remove(); resolve(); });
     document.body.append(dlg);
@@ -1683,3 +1787,284 @@ async function activityPage() {
 }
 
 boot();
+
+
+// ---------- your certificates (uploaded, or issued with a DNS challenge) ----------
+function pemField(label, name, hint) {
+  const area = h("textarea", { rows: 4, "data-field": name, class: "mono", spellcheck: "false", placeholder: "-----BEGIN …-----" });
+  const file = h("input", { type: "file", "aria-label": `${label} file`, accept: ".pem,.crt,.cer,.key,.txt" });
+  file.addEventListener("change", async () => { if (file.files[0]) area.value = await file.files[0].text(); });
+  return { area, el: h("div", {}, field(label, area, hint), h("div", { class: "row file-row" }, h("span", { class: "muted" }, "or choose a file:"), file)) };
+}
+
+function ownCertsBox() {
+  const list = h("div", { "aria-busy": "true" });
+  const box = h("div", {}, list);
+  const providers = { cloudflare: "Cloudflare", duckdns: "DuckDNS", acmedns: "acme-dns" };
+  const load = async () => {
+    if (!document.contains(box)) return;
+    let d;
+    try { d = await api("GET", "/api/owncerts"); } catch { return; }
+    list.removeAttribute("aria-busy");
+    if (!d.certificates.length) { list.replaceChildren(h("p", { class: "muted" }, "None yet.")); return; }
+    const pill = (c) => {
+      const [cls, label] = { valid: ["ok", "Valid"], expired: ["bad", "Expired"], pending: ["wait", "Getting certificate"], error: ["bad", "Failed"] }[c.state] || ["", c.state];
+      return h("span", { class: "pill " + cls }, c.busy && c.state !== "pending" ? "Renewing" : label);
+    };
+    list.replaceChildren(h("div", { class: "table-wrap" }, h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["Domains", "From", "Status", "Expires", ""].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, d.certificates.map((c) => h("tr", {},
+        h("td", {}, h("div", { class: "mono small-list" }, c.domains.map((x) => h("div", {}, x)))),
+        h("td", {}, c.source === "dns" ? `DNS challenge · ${providers[c.provider] || c.provider}` : "Uploaded", c.issuer ? h("div", { class: "muted" }, c.issuer) : null),
+        h("td", {}, pill(c), c.lastError ? h("div", { class: "err cert-err" }, c.lastError) : null),
+        h("td", {}, c.notAfter ? fmtTime(c.notAfter) : "—"),
+        h("td", {}, h("div", { class: "row" },
+          c.source === "dns" && !c.busy ? h("button", { class: "btn small", type: "button", onclick: async () => {
+            try { await api("POST", `/api/owncerts/${c.id}/renew`, {}); toast("Requested. This can take a few minutes."); } catch (e) { toast(e.message, "error"); }
+            load();
+          } }, c.state === "valid" ? "Renew now" : "Try again") : null,
+          h("button", { class: "btn small danger", type: "button", onclick: async () => {
+            if (!(await confirmDialog("Remove this certificate?", `${c.domains.join(", ")} will fall back to automatic certificates, where possible.`, "Remove"))) return;
+            try { await api("DELETE", `/api/owncerts/${c.id}`); toast("Certificate removed."); } catch (e) { toast(e.message, "error"); }
+            load();
+          } }, "Remove")))))))));
+  };
+
+  // Get one with a DNS challenge.
+  const domains = h("input", { type: "text", "data-field": "domains", placeholder: "example.com, *.example.com", spellcheck: "false", autocapitalize: "off", class: "mono" });
+  const provider = h("select", { "data-field": "dns" }, Object.entries(providers).map(([v, l]) => h("option", { value: v }, l)));
+  const token = h("input", { type: "password", autocomplete: "off", "aria-label": "API token" });
+  const server = h("input", { type: "text", placeholder: "https://auth.acme-dns.io", spellcheck: "false", class: "mono" });
+  const user = h("input", { type: "text", spellcheck: "false", autocomplete: "off" });
+  const pass = h("input", { type: "password", autocomplete: "off" });
+  const sub = h("input", { type: "text", spellcheck: "false", class: "mono" });
+  const tokenWrap = h("div", {});
+  const acmeWrap = h("div", { hidden: true },
+    field("acme-dns server", server), h("div", { class: "two even" }, field("Username", user), field("Password", pass)),
+    field("Subdomain", sub, "From your acme-dns registration. Point a CNAME from _acme-challenge.<your domain> at its full name first."));
+  const syncProvider = () => {
+    acmeWrap.hidden = provider.value !== "acmedns";
+    tokenWrap.hidden = !acmeWrap.hidden;
+    tokenWrap.replaceChildren(field("API token", token, provider.value === "cloudflare"
+      ? "Create one in Cloudflare with the permission Zone → DNS → Edit for this domain."
+      : "The token shown at the top of your DuckDNS page."));
+  };
+  provider.addEventListener("change", syncProvider);
+  syncProvider();
+  const getBtn = h("button", { class: "btn primary", type: "submit" }, "Get certificate");
+  const dnsForm = h("form", { novalidate: true },
+    field("Domains", domains, "Separate with commas. A wildcard covers one level: *.example.com covers app.example.com but not example.com itself."),
+    field("DNS provider", provider, "RyProx proves the domain is yours by briefly adding a DNS record, then renews the certificate a month before it expires."),
+    tokenWrap, acmeWrap, h("div", { class: "actions" }, getBtn));
+  dnsForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    clearErrors(dnsForm);
+    busy(getBtn, true, "Requesting…");
+    try {
+      await api("POST", "/api/owncerts/dns", { domains: domains.value.split(/[\s,]+/).filter(Boolean),
+        dns: { provider: provider.value, token: token.value.trim(), server: server.value.trim(), username: user.value.trim(), password: pass.value, subdomain: sub.value.trim() } });
+      toast("Requested. This usually takes a minute or two.");
+      domains.value = ""; token.value = ""; pass.value = "";
+      load();
+    } catch (e) { showError(dnsForm, e); }
+    busy(getBtn, false);
+  });
+
+  // Upload one.
+  const cert = pemField("Certificate", "cert", "The certificate followed by any intermediate certificates (often called the full chain).");
+  const key = pemField("Private key", "key", "Stored encrypted on this server and never shown again.");
+  const upBtn = h("button", { class: "btn primary", type: "submit" }, "Add certificate");
+  const upForm = h("form", { novalidate: true }, cert.el, key.el, h("div", { class: "actions" }, upBtn));
+  upForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    clearErrors(upForm);
+    busy(upBtn, true, "Checking…");
+    try {
+      const c = await api("POST", "/api/owncerts", { cert: cert.area.value.trim() + "\n", key: key.area.value.trim() + "\n" });
+      toast(`Certificate for ${c.domains.join(", ")} added.`);
+      cert.area.value = ""; key.area.value = "";
+      upForm.querySelectorAll("input[type=file]").forEach((f) => { f.value = ""; });
+      load();
+    } catch (e) { showError(upForm, e); }
+    busy(upBtn, false);
+  });
+
+  box.append(
+    h("details", { class: "mt" }, h("summary", {}, h("b", {}, "Get a certificate with a DNS challenge"), h("span", { class: "muted" }, " (for wildcards)")), h("div", { class: "mt" }, dnsForm)),
+    h("details", { class: "mt" }, h("summary", {}, h("b", {}, "Upload a certificate")), h("div", { class: "mt" }, upForm)));
+  load();
+  const timer = setInterval(() => { if (document.contains(box)) load(); else clearInterval(timer); }, 8000);
+  return box;
+}
+
+// ---------- traffic ----------
+const fmtBytes = (n) => {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  return `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+};
+async function trafficPage() {
+  const body = h("div", { "aria-busy": "true" });
+  const filter = h("input", { type: "text", placeholder: "Filter by domain, path, address or person", "aria-label": "Filter requests", spellcheck: "false" });
+  shell("traffic",
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Traffic"),
+      h("p", { class: "lede" }, "What this server has handled. Kept in memory only: counts cover the last 24 hours and start again when RyProx restarts."))),
+    body);
+  let last = null;
+  const draw = () => {
+    if (!last) return;
+    const d = last;
+    const tile = (label, t) => h("div", { class: "tile" }, h("div", { class: "muted" }, label),
+      h("div", { class: "big" }, t.requests.toLocaleString()), h("div", { class: "muted" }, `${t.refused.toLocaleString()} refused · ${t.errors.toLocaleString()} errors · ${fmtBytes(t.bytes)}`));
+    const q = filter.value.trim().toLowerCase();
+    const recent = d.recent.filter((x) => !q || [x.host, x.path, x.ip, x.user, String(x.status), x.method].some((v) => (v || "").toLowerCase().includes(q)));
+    const name = (host) => { const m = /^(tcp|udp):(\d+)$/.exec(host); return m ? `${m[1].toUpperCase()} port ${m[2]}` : host; };
+    const statusCls = (x) => (x.status >= 500 ? "bad" : x.status === 403 || x.status === 429 ? "wait" : "");
+    const scroll = body.querySelector(".recent")?.scrollTop || 0;
+    body.replaceChildren(
+      h("div", { class: "tiles" }, tile("Requests, last hour", d.hour), tile("Requests, last 24 hours", d.day)),
+      h("h2", { class: "mt-l" }, "By route"),
+      d.routes.length ? h("div", { class: "table-wrap" }, h("table", { class: "table" },
+        h("thead", {}, h("tr", {}, ["Route", "Last hour", "24 hours", "Refused", "Errors", "Sent"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, d.routes.map((r) => h("tr", {},
+          h("td", { class: "mono" }, name(r.host)), h("td", {}, r.hour.requests.toLocaleString()), h("td", {}, r.day.requests.toLocaleString()),
+          h("td", {}, r.day.refused.toLocaleString()), h("td", {}, r.day.errors.toLocaleString()), h("td", {}, fmtBytes(r.day.bytes)))))))
+        : h("p", { class: "muted" }, "Nothing yet."),
+      h("h2", { class: "mt-l" }, "Recent requests"),
+      h("p", { class: "muted" }, "The latest 300. Addresses of pages are shown without anything after a question mark."),
+      filter,
+      recent.length ? h("div", { class: "table-wrap recent mt" }, h("table", { class: "table compact" },
+        h("thead", {}, h("tr", {}, ["Time", "Route", "Request", "Status", "Took", "Address", "Person"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, recent.map((x) => h("tr", {},
+          h("td", { title: fmtTime(x.at) }, new Date(x.at).toLocaleTimeString()),
+          h("td", { class: "mono" }, name(x.host)),
+          h("td", { class: "mono path" }, x.path ? `${x.method} ${x.path}` : "connection"),
+          h("td", {}, h("span", { class: "pill " + statusCls(x) }, x.path ? String(x.status) : { 200: "ok", 403: "refused", 502: "unreachable" }[x.status] || String(x.status))),
+          h("td", {}, x.millis < 1000 ? `${x.millis} ms` : `${(x.millis / 1000).toFixed(1)} s`),
+          h("td", { class: "mono" }, x.ip), h("td", {}, x.user || "—"))))))
+        : h("p", { class: "muted mt" }, q ? "No requests match." : "Nothing yet."));
+    const tbl = body.querySelector(".recent");
+    if (tbl) tbl.scrollTop = scroll;
+  };
+  filter.addEventListener("input", () => { draw(); filter.focus(); });
+  const load = async () => {
+    try { last = await api("GET", "/api/traffic"); } catch { return; }
+    body.removeAttribute("aria-busy");
+    if (document.activeElement !== filter || !filter.value) draw();
+  };
+  await load();
+  pollTimer = setInterval(load, 10000);
+}
+
+// ---------- settings: email, country database, backup ----------
+function mailEditor() {
+  const box = h("div", {});
+  const load = async () => {
+    let r;
+    try { r = await api("GET", "/api/mail"); } catch { return; }
+    const c = r.config;
+    const host = h("input", { type: "text", "data-field": "host", value: c.host || "", placeholder: "smtp.example.com", spellcheck: "false", autocapitalize: "off", class: "mono" });
+    const port = h("input", { type: "number", min: 1, max: 65535, "data-field": "port", value: c.port || "", placeholder: "587" });
+    const sec = h("select", { "data-field": "security" }, h("option", { value: "starttls" }, "STARTTLS (usually port 587)"),
+      h("option", { value: "tls" }, "TLS (usually port 465)"), h("option", { value: "none" }, "None (only for a relay on this machine)"));
+    sec.value = c.security || "starttls";
+    const user = h("input", { type: "text", "data-field": "username", value: c.username || "", autocomplete: "off", spellcheck: "false" });
+    const pass = h("input", { type: "password", "data-field": "password", autocomplete: "new-password", placeholder: r.hasPassword ? "Saved (leave empty to keep)" : "" });
+    const from = h("input", { type: "text", "data-field": "from", value: c.from || "", placeholder: "RyProx <ryprox@example.com>", spellcheck: "false" });
+    const save = h("button", { class: "btn primary", type: "submit" }, "Save");
+    const form = h("form", { novalidate: true },
+      h("div", { class: "two" }, field("Mail server", host, "Leave empty to turn email off."), field("Port", port)),
+      field("Connection", sec),
+      h("div", { class: "two even" }, field("Username", user), field("Password", pass, "Stored encrypted.")),
+      field("Send from", from),
+      h("div", { class: "actions" }, save));
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearErrors(form);
+      busy(save, true, "Saving…");
+      try {
+        await api("PUT", "/api/mail", { host: host.value.trim(), port: Number(port.value) || 0, security: sec.value, username: user.value.trim(), password: pass.value, from: from.value.trim() });
+        toast("Email settings saved.");
+        load();
+      } catch (e) { busy(save, false); showError(form, e); }
+    });
+    const to = h("input", { type: "email", "data-field": "to", placeholder: "you@example.com", "aria-label": "Send a test message to", autocomplete: "off" });
+    const testBtn = h("button", { class: "btn", type: "submit" }, "Send test message");
+    const test = h("form", { novalidate: true, class: "mt", hidden: !c.host }, h("div", { class: "row" }, to, testBtn));
+    test.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      busy(testBtn, true, "Sending…");
+      try { await api("POST", "/api/mail/test", { to: to.value.trim() }); toast("Sent. Check the inbox."); }
+      catch (e) { toast(capitalise(e.message), "error"); }
+      busy(testBtn, false);
+    });
+    box.replaceChildren(form, test,
+      c.host && !r.canLink ? h("p", { class: "warn-inline" }, "Links can only be emailed once a sign-in domain is set under HTTPS above.") : null);
+  };
+  load();
+  return box;
+}
+
+function geoEditor() {
+  const box = h("div", {});
+  const load = async (data) => {
+    let r = data;
+    if (!r) { try { r = await api("GET", "/api/geo"); } catch { return; } }
+    const url = h("input", { type: "text", "data-field": "url", value: r.url || "", placeholder: "https://…/country.mmdb.gz", spellcheck: "false", autocapitalize: "off", class: "mono" });
+    const st = r.status || {};
+    const status = st.loaded
+      ? h("p", { class: "muted" }, `Loaded: ${st.kind || "country database"}, built ${new Date(st.built).toLocaleDateString()}`, st.fetched ? `, downloaded ${ago(st.fetched)}.` : ".")
+      : h("p", { class: "muted" }, "No database loaded. Country rules match nobody until one is.");
+    const save = h("button", { class: "btn primary", type: "submit" }, "Save and download");
+    const form = h("form", { novalidate: true },
+      field("Download address", url, h("span", {}, "A country database in .mmdb format (plain, .gz, or MaxMind's .tar.gz). Leave empty to turn updates off. The free DB-IP database needs a credit: ",
+        h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener noreferrer" }, "IP Geolocation by DB-IP"), ".")),
+      status, st.error ? h("p", { class: "warn-inline" }, "Last download failed: " + st.error) : null,
+      h("div", { class: "actions" }, save,
+        h("button", { class: "btn", type: "button", onclick: () => { url.value = r.dbip; url.focus(); } }, "Use the free DB-IP database")));
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearErrors(form);
+      busy(save, true, "Downloading…");
+      try {
+        const out = await api("PUT", "/api/geo", { url: url.value.trim() });
+        toast(url.value.trim() ? "Country database downloaded." : "Updates turned off.");
+        load(out);
+      } catch (e) { busy(save, false); showError(form, e); }
+    });
+    box.replaceChildren(form);
+  };
+  load();
+  return box;
+}
+
+function backupBox() {
+  const pw = h("input", { type: "password", "data-field": "password", autocomplete: "current-password" });
+  const phrase = h("input", { type: "password", "data-field": "passphrase", autocomplete: "new-password" });
+  const btn = h("button", { class: "btn primary", type: "submit" }, "Download backup");
+  const form = h("form", { novalidate: true },
+    h("div", { class: "two even" }, field("Your password", pw, "To confirm it's you."),
+      field("Passphrase for the file", phrase, "At least 12 characters. The backup can't be opened without it, so keep it somewhere safe.")),
+    h("div", { class: "actions" }, btn),
+    h("p", { class: "muted mt" }, "To restore: copy the file to the server, stop RyProx, run ", h("code", {}, "ryprox restore <file>"), " and start it again."));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    clearErrors(form);
+    busy(btn, true, "Preparing…");
+    try {
+      const res = await fetch("/api/backup", { method: "POST", credentials: "same-origin", headers: { "X-RyProx": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pw.value, passphrase: phrase.value }) });
+      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+      const a = h("a", { href: URL.createObjectURL(await res.blob()), download: `ryprox-${new Date().toISOString().slice(0, 10)}.rybackup` });
+      document.body.append(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      pw.value = ""; phrase.value = "";
+      toast("Backup downloaded.");
+    } catch (e) { showError(form, e); }
+    busy(btn, false);
+  });
+  return form;
+}

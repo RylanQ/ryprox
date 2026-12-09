@@ -189,6 +189,23 @@ CREATE TABLE nodes (
 	`
 ALTER TABLE invites ADD COLUMN reset_user INTEGER NOT NULL DEFAULT 0;
 `,
+	// 7: certificates that are uploaded or issued through a DNS challenge
+	`
+CREATE TABLE certificates (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	source     TEXT    NOT NULL,
+	domains    TEXT    NOT NULL,
+	cert_pem   TEXT    NOT NULL DEFAULT '',
+	key        TEXT    NOT NULL DEFAULT '',
+	dns        TEXT    NOT NULL DEFAULT '',
+	provider   TEXT    NOT NULL DEFAULT '',
+	issuer     TEXT    NOT NULL DEFAULT '',
+	not_after  INTEGER NOT NULL DEFAULT 0,
+	last_error TEXT    NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -230,4 +247,11 @@ func now() int64 { return time.Now().Unix() }
 
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// SnapshotTo writes a consistent copy of the database to path, which must
+// not exist yet.
+func (s *Store) SnapshotTo(ctx context.Context, path string) error {
+	_, err := s.db.ExecContext(ctx, "VACUUM INTO ?", path)
+	return err
 }

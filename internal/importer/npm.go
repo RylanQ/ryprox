@@ -141,8 +141,8 @@ func npmProxyHosts(ctx context.Context, db *sql.DB) ([]Proposal, error) {
 		}
 		for _, d := range domains(doms) {
 			if strings.Contains(d, "*") {
-				notes := append([]string{"wildcard domains aren't supported yet"}, notes...)
-				out = append(out, Proposal{Route: store.Route{Hostname: d, Enabled: false, Config: cfg}, Notes: notes, From: fmt.Sprintf("proxy host #%d", id)})
+				notes := append([]string{"a wildcard needs its own certificate; add one on the Certificates page"}, notes...)
+				out = append(out, Proposal{Route: store.Route{Hostname: d, Enabled: enabled, Config: cfg}, Notes: notes, From: fmt.Sprintf("proxy host #%d", id)})
 				continue
 			}
 			out = append(out, Proposal{Route: store.Route{Hostname: d, Enabled: enabled, Config: cfg}, Notes: notes, From: fmt.Sprintf("proxy host #%d", id)})

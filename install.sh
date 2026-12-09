@@ -13,7 +13,7 @@
 # Run it again later to update.
 #
 # Options (all optional; anything not given is asked for):
-#   --docker | --native     how to install
+#   --docker | --native     how to install (--docker installs Docker first if it's missing)
 #   --signin-domain NAME    where people sign in to private sites, e.g. login.example.com
 #   --dashboard-domain NAME also serve the dashboard at https://NAME (default: local only)
 #   --email ADDRESS         email for Let's Encrypt (turns on automatic HTTPS)
@@ -155,6 +155,28 @@ latest_version() {
 }
 if [ -z "$VERSION" ]; then VERSION=$(latest_version || true); fi
 
+# get_docker installs Docker with Docker's own installer when it's missing.
+get_docker() {
+  if command -v docker >/dev/null; then
+    die "Docker is installed but isn't running. Start it (for example: systemctl start docker) and run this again."
+  fi
+  say "  Docker isn't installed on this server."
+  if ! confirm "  Install it now with Docker's official script (get.docker.com)?" y; then
+    die "this kind of install needs Docker. Install it (https://docs.docker.com/engine/install/) and run this again, or use --native."
+  fi
+  local tmp
+  tmp=$(mktemp)
+  if ! curl -fsSL https://get.docker.com -o "$tmp" || ! sh "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    die "couldn't install Docker automatically. Install it yourself (https://docs.docker.com/engine/install/) and run this again."
+  fi
+  rm -f "$tmp"
+  if [ "$HAVE_SYSTEMD" = 1 ]; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
+  docker info >/dev/null 2>&1 || die "Docker was installed but isn't running. Start it and run this again."
+  HAVE_DOCKER=1
+  ok "Docker installed"
+}
+
 # ---------- method ----------
 step "How to install"
 if [ -n "$EXISTING" ]; then
@@ -172,7 +194,7 @@ if [ -z "$METHOD" ]; then
   fi
 fi
 if [ "$DRY" != 1 ]; then
-  if [ "$METHOD" = docker ] && [ "$HAVE_DOCKER" != 1 ]; then die "Docker isn't installed or isn't running."; fi
+  if [ "$METHOD" = docker ] && [ "$HAVE_DOCKER" != 1 ]; then get_docker; fi
   if [ "$METHOD" = native ] && [ "$HAVE_SYSTEMD" != 1 ]; then die "a system service needs systemd; use --docker instead."; fi
 fi
 if [ "$METHOD" = native ] && [ -z "$VERSION" ]; then

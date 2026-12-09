@@ -1,8 +1,8 @@
 # Bump a number to make the test servers run that step again.
 STAGING=no
 RUN_PRIMARY=5
-RUN_PEER=2
+RUN_PEER=3
 RUN_FOLLOWER=2
 FOLLOWER_MODE=diag
-PEER_MODE=diag
+PEER_MODE=
 PEER_IP=108.61.196.70

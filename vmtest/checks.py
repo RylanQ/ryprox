@@ -248,13 +248,13 @@ def peer():
             hd.cookiejar.load(ignore_discard=True)
     say("peer step started")
     peer_ip = ""
-    for _ in range(90):
-        _, tr = api("GET", "/api/traffic")
-        peer_ip = next((x["ip"] for x in tr.get("recent", []) if x["host"] == H["handoff"] and x["ip"] not in (MYIP, GW) and not x["ip"].startswith("172.")), "")
+    for _ in range(90):  # bots fetch new names too, so ask RyProx which address the follower syncs from
+        _, nodes = api("GET", "/api/nodes")
+        peer_ip = next((n.get("lastIp", "") for n in nodes.get("nodes", []) if n.get("lastIp")), "")
         if peer_ip:
             break
         time.sleep(20)
-    if not check("the second server fetched its hand-over file", bool(peer_ip), "nothing from another address yet"):
+    if not check("the second server is following (it syncs from " + peer_ip + ")", bool(peer_ip), "no follower has synced yet"):
         return
     ok, detail = wait_https(H["pub"], f"/{SECRET}/results.txt", "run started", 600, ip=peer_ip)
     check("follower serves the same site with the copied certificate" + ("" if STAGING else ", verified"), ok, detail)

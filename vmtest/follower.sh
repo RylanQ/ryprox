@@ -3,6 +3,11 @@
 # a small service that only listens on this machine.
 set -u
 cd /root/vmtest
+# Use public resolvers: the provider's resolver may remember that the test
+# names did not exist a few minutes ago.
+mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' > /etc/systemd/resolved.conf.d/vmtest.conf
+systemctl restart systemd-resolved; sleep 2
 mkdir -p "pub/$SECRET"; R="pub/$SECRET/results.txt"; echo "follower run started $(date -u +%FT%TZ)" > "$R"
 say() { echo "$*" > /dev/console; echo "$*" >> "$R"; }
 ufw allow 9000/tcp >/dev/null 2>&1

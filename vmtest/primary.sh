@@ -2,6 +2,11 @@
 # Fresh install of RyProx with the real installer, then the checks.
 set -u
 cd /root/vmtest
+# Use public resolvers: the provider's resolver may remember that the test
+# names did not exist a few minutes ago.
+mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' > /etc/systemd/resolved.conf.d/vmtest.conf
+systemctl restart systemd-resolved; sleep 2
 MYIP=$(hostname -I | awk '{print $1}')
 mkdir -p "pub/$SECRET" "priv/$SECRET"
 R="pub/$SECRET/results.txt"

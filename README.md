@@ -41,6 +41,11 @@ sudo setcap cap_net_bind_service=+ep bin/ryprox   # bind ports 80/443 without ro
 - **TCP and UDP ports** can be forwarded for things that aren't websites, such as game servers or databases. A forwarded port has no sign-in, so limit it with address rules. With the Docker install, open the port with `install.sh --publish 25565` (or `51820/udp`).
 - **Address and country rules** on a route allow or block visitors before sign-in. Country rules need a country database, set under Settings.
 - **Traffic** shows recent requests and per-route counts for the last 24 hours. It is kept in memory only.
+- **Share links** give someone without an account access to one private site for a limited time, with an optional password. Removing the link ends their access within seconds.
+- **Behind Cloudflare or another proxy**, list the proxy under Settings so RyProx uses the visitor's own address for rules, limits and bans. Without that, every visitor appears to come from the proxy.
+- **Check setup** (on the Routes page) tests each domain: DNS, reachability, certificate and service.
+- **Alerts** go to an email address or a Discord, Slack or ntfy webhook when a service goes down, a certificate fails, an admin signs in, or sign-ins keep failing.
+- **Update checks** ask GitHub once a day for the newest version number and show a notice in the dashboard. Nothing about your server is sent; turn it off under Settings.
 - **Email** is optional: with a mail server set under Settings, invite and reset links can be emailed from the People page.
 - **CrowdSec** bans can be enforced, and Nginx Proxy Manager setups imported, from the dashboard.
 - **Access tokens** let scripts open private sites (`Authorization: Bearer ryp_…`) or use the dashboard's API.

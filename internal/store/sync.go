@@ -16,11 +16,11 @@ import (
 // Followers mirror a primary server's configuration. A snapshot holds every
 // table that describes configuration; sessions, the activity log and the
 // followers list stay local to each server.
-var syncTables = []string{"users", "routes", "settings", "invites", "tokens", "passkeys", "identities", "sites", "certificates"}
+var syncTables = []string{"users", "routes", "settings", "invites", "tokens", "passkeys", "identities", "sites", "certificates", "shares"}
 
 // Tables added after the first release with followers. A snapshot from an
 // older primary doesn't have them; the follower then keeps its own rows.
-var newerTables = map[string]bool{"certificates": true}
+var newerTables = map[string]bool{"certificates": true, "shares": true}
 
 // Snapshot is a copy of the configuration tables. Values are JSON-friendly:
 // integers, strings, and binary as {"b64": "..."}.

@@ -176,6 +176,8 @@ async function boot() {
     state.insecure = s.insecure;
     state.follower = s.follower || null;
     state.version = s.version;
+    state.update = null;
+    if (s.user) api("GET", "/api/update").then((u) => { state.update = u; if (u.available) route(); }).catch(() => {});
   } catch (e) {
     mount(h("main", {}, h("div", { class: "banner error" }, e.message)));
     return;
@@ -199,6 +201,7 @@ function render() {
   if (path === "/import") return importPage();
   if (path === "/sites") return sitesPage();
   if (path === "/traffic") return trafficPage();
+  if (path === "/check") return checkPage();
   return routesPage();
 }
 
@@ -225,6 +228,8 @@ function shell(current, ...content) {
         link("#/settings", "Settings", "settings"),
         link("#/account", "My account", "account")),
       h("div", { class: "side-foot" },
+        state.update?.available ? h("a", { class: "update-note", href: "https://github.com/RylanQ/ryprox/releases/latest", target: "_blank", rel: "noopener noreferrer",
+          title: "Update by running the installer again" }, `${state.update.latest} is available`) : null,
         h("div", {}, state.user?.username),
         h("button", { type: "button", onclick: logout }, "Sign out"))),
     main));
@@ -464,7 +469,7 @@ async function routesPage() {
   const main = shell("routes",
     h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, "Routes"), h("p", { class: "lede" }, "Each route connects a domain to the services behind it. Changes go live as soon as you save.")),
-      h("div", { class: "row" }, h("a", { class: "btn", href: "#/import" }, "Import"), h("a", { class: "btn primary", href: "#/routes/new" }, "Add route"))),
+      h("div", { class: "row" }, h("a", { class: "btn", href: "#/check" }, "Check setup"), h("a", { class: "btn", href: "#/import" }, "Import"), h("a", { class: "btn primary", href: "#/routes/new" }, "Add route"))),
     board);
 
   const load = async () => {
@@ -527,7 +532,10 @@ function routeRow(r, httpsOn, reload) {
           const up = st && st.uptime >= 0 ? h("span", { class: "uptime", title: "Uptime over the last 24 hours" }, `${(st.uptime * 100).toFixed(st.uptime === 1 ? 0 : 1)}%`) : null;
           return h("li", { title: tip }, h("span", { class: "dot " + cls, "aria-label": tip }), prefix, t.url, up);
         })),
-    h("div", { class: "tools" }, h("a", { class: "btn small", href: `#/routes/${r.id}` }, "Edit")));
+    h("div", { class: "tools" },
+      r.config.kind === "proxy" && r.config.access.mode !== "public" && !r.hostname.startsWith("*") && !state.follower
+        ? h("button", { class: "btn small", type: "button", onclick: () => shareDialog(r) }, "Share") : null,
+      h("a", { class: "btn small", href: `#/routes/${r.id}` }, "Edit")));
 }
 
 // ---------- route editor ----------
@@ -1175,6 +1183,11 @@ async function settingsPage(account) {
       h("p", {}, "SSH works out of the box. Windows (RDP) and Mac/VNC desktops go through guacd, Apache Guacamole's connection service, which runs next to RyProx.")), rdBox),
     h("section", { class: "section" }, h("header", {}, h("h2", {}, "CrowdSec"),
       h("p", {}, "Block addresses that CrowdSec has banned, on every site and the sign-in page.")), csBox),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Behind Cloudflare or another proxy"),
+      h("p", {}, "If visitors reach RyProx through a proxy, RyProx sees the proxy's address instead of theirs, and address rules, country rules, limits and bans stop working. List the proxy here and RyProx takes the visitor's address from it.")), proxiesEditor()),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Alerts"),
+      h("p", {}, "Get told when something needs attention, by email or in a chat app.")), alertsEditor()),
+    h("section", { class: "section" }, h("header", {}, h("h2", {}, "Updates")), updatesEditor()),
     h("section", { class: "section" }, h("header", {}, h("h2", {}, "Email"),
       h("p", {}, "Lets you email invite and reset links from the People page. RyProx sends nothing else.")), mailEditor()),
     h("section", { class: "section" }, h("header", {}, h("h2", {}, "Country database"),
@@ -2067,4 +2080,200 @@ function backupBox() {
     busy(btn, false);
   });
   return form;
+}
+
+
+// ---------- setup checker ----------
+async function checkPage() {
+  const body = h("div", { "aria-busy": "true" }, h("p", { class: "muted" }, "Checking each domain. This takes a few seconds…"));
+  const again = h("button", { class: "btn", type: "button" }, "Check again");
+  shell("routes",
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Check setup"),
+      h("p", { class: "lede" }, "For each domain: does DNS point here, can it be reached, is the certificate fine, and is the service answering.")),
+      h("div", { class: "row" }, again, h("a", { class: "btn", href: "#/routes" }, "Back to routes"))),
+    body);
+  const cell = (c) => {
+    if (!c || c.level === "none") return h("td", { class: "muted" }, "—");
+    const [cls, label] = { ok: ["ok", "OK"], warn: ["wait", "Check"], bad: ["bad", "Problem"] }[c.level];
+    return h("td", {}, h("span", { class: "pill " + cls }, label), h("div", { class: "check-text" }, c.text));
+  };
+  const run = async () => {
+    busy(again, true, "Checking…");
+    let d;
+    try { d = await api("GET", "/api/check"); } catch (e) { body.replaceChildren(h("div", { class: "banner error" }, e.message)); busy(again, false); return; }
+    busy(again, false);
+    body.removeAttribute("aria-busy");
+    const problems = d.rows.filter((r) => [r.dns, r.reach, r.cert, r.service].some((c) => c.level === "bad")).length;
+    body.replaceChildren(
+      d.httpsOn ? null : h("div", { class: "banner" }, "Automatic HTTPS is off. ", h("a", { href: "#/settings" }, "Turn it on in Settings"), "."),
+      d.signIn ? null : h("div", { class: "banner" }, "No sign-in domain is set, so private routes can't be opened yet. ", h("a", { href: "#/settings" }, "Set one in Settings"), "."),
+      d.rows.length ? h("p", { class: problems ? "err" : "muted" }, problems ? `${problems} of ${d.rows.length} need attention.` : `All ${d.rows.length} look fine.`) : h("p", { class: "muted" }, "No domains to check yet. Add a route first."),
+      d.rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "table check" },
+        h("thead", {}, h("tr", {}, ["Domain", "DNS", "Reachable", "Certificate", "Service"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, d.rows.map((r) => h("tr", {},
+          h("td", {}, h("div", { class: "mono" }, r.host), h("div", { class: "muted" }, r.what)),
+          cell(r.dns), cell(r.reach), cell(r.cert), cell(r.service)))))) : null,
+      d.skipped ? h("p", { class: "muted mt" }, "Wildcard domains, forwarded ports and routes that are off aren't checked.") : null);
+  };
+  again.addEventListener("click", run);
+  await run();
+}
+
+// ---------- share links ----------
+async function shareDialog(r) {
+  let mail = null;
+  try { mail = await api("GET", "/api/mail"); } catch { /* optional */ }
+  const list = h("div", {});
+  const label = h("input", { type: "text", "data-field": "label", placeholder: "Who it's for, e.g. Alex (plumber)", maxlength: 60 });
+  const hours = h("select", { "data-field": "hours" }, [[1, "1 hour"], [24, "1 day"], [72, "3 days"], [168, "7 days"], [720, "30 days"]].map(([v, l]) => h("option", { value: v }, l)));
+  hours.value = "24";
+  const pass = h("input", { type: "text", "data-field": "password", placeholder: "Optional", autocomplete: "off", spellcheck: "false" });
+  const make = h("button", { class: "btn primary", type: "submit" }, "Create link");
+  const result = h("div", {});
+  const form = h("form", { novalidate: true },
+    field("For", label), h("div", { class: "two even" }, field("Works for", hours), field("Password", pass, "Tell them separately.")),
+    h("div", { class: "actions" }, make));
+  const load = async () => {
+    let d;
+    try { d = await api("GET", `/api/routes/${r.id}/shares`); } catch { return; }
+    list.replaceChildren(d.shares.length ? h("div", { class: "share-list" }, d.shares.map((sh) => h("div", { class: "share-item" },
+      h("div", {}, h("b", {}, sh.label), sh.hasPassword ? h("span", { class: "muted" }, " · password") : null,
+        h("div", { class: "muted" }, "until " + fmtTime(sh.expiresAt) + (sh.createdBy ? ` · made by ${sh.createdBy}` : ""))),
+      h("button", { class: "btn small danger", type: "button", onclick: async () => {
+        try { await api("DELETE", `/api/shares/${sh.id}`); toast("Link removed. Anyone using it loses access within seconds."); } catch (e) { toast(e.message, "error"); }
+        load();
+      } }, "Remove"))))
+      : h("p", { class: "muted" }, "No active links."));
+  };
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    clearErrors(form);
+    busy(make, true, "Creating…");
+    try {
+      const out = await api("POST", `/api/routes/${r.id}/shares`, { label: label.value.trim(), hours: Number(hours.value), password: pass.value });
+      const input = h("input", { type: "text", readonly: true, value: out.url, class: "mono", "aria-label": "Share link", onfocus: (e) => e.target.select() });
+      const to = h("input", { type: "email", placeholder: "name@example.com", "aria-label": "Email address", autocomplete: "off" });
+      const send = h("button", { class: "btn", type: "button" }, "Email it");
+      send.addEventListener("click", async () => {
+        busy(send, true, "Sending…");
+        try { await api("POST", "/api/mail/share", { to: to.value.trim(), url: out.url, share: out.share.id }); toast(`Sent to ${to.value.trim()}.`); }
+        catch (e) { toast(capitalise(e.message), "error"); }
+        busy(send, false);
+      });
+      result.replaceChildren(h("div", { class: "inset" }, h("b", {}, "Link created. Copy it now; it isn't shown again."),
+        h("div", { class: "row mt" }, input, h("button", { class: "btn", type: "button", onclick: () => copy(out.url) }, "Copy")),
+        mail?.config?.host ? h("div", { class: "row mt" }, to, send) : null));
+      label.value = ""; pass.value = "";
+      load();
+    } catch (e) { showError(form, e); }
+    busy(make, false);
+  });
+  const dlg = h("dialog", { class: "dialog wide" },
+    h("h2", {}, `Share ${r.hostname}`),
+    h("p", { class: "muted" }, "A link that lets someone without an account open this site for a limited time. They can't open anything else, and you can remove the link at any moment."),
+    list, h("h3", { class: "mt-l" }, "New link"), form, result,
+    h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Done")));
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  load();
+}
+
+// ---------- settings: proxies, alerts, updates ----------
+function proxiesEditor() {
+  const box = h("div", {});
+  const load = async () => {
+    let r;
+    try { r = await api("GET", "/api/proxies"); } catch { return; }
+    const cf = h("input", { type: "checkbox", checked: r.config.cloudflare });
+    const ranges = h("textarea", { rows: 3, "data-field": "ranges", class: "mono", spellcheck: "false", placeholder: "203.0.113.10\n10.0.0.0/24" });
+    ranges.value = (r.config.ranges || []).join("\n");
+    const save = h("button", { class: "btn primary", type: "submit" }, "Save");
+    const form = h("form", { novalidate: true },
+      h("label", { class: "switch" }, cf, h("span", {}, h("b", {}, "Cloudflare"), h("small", {}, "For domains with Cloudflare's proxy (the orange cloud) switched on. Set Cloudflare's SSL mode to Full (strict)."))),
+      field("Other proxies", ranges, "One address or range per line. List only proxies you run or trust: they can tell RyProx any visitor address."),
+      h("p", { class: "muted" }, "RyProx currently sees you as ", h("span", { class: "mono" }, r.yourAddress), ". Forwarded TCP and UDP ports always see the connecting address."),
+      h("div", { class: "actions" }, save));
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearErrors(form);
+      busy(save, true, "Saving…");
+      try {
+        await api("PUT", "/api/proxies", { cloudflare: cf.checked, ranges: ranges.value.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean) });
+        toast("Saved.");
+        load();
+      } catch (e) { busy(save, false); showError(form, e); }
+    });
+    box.replaceChildren(form);
+  };
+  load();
+  return box;
+}
+
+function alertsEditor() {
+  const box = h("div", {});
+  const kinds = [["down", "A service goes down or comes back"], ["certs", "A certificate fails or is about to expire"], ["signin", "An admin signs in"],
+    ["lockout", "Sign-in is paused after repeated failures"], ["update", "A new version of RyProx is out"]];
+  const load = async () => {
+    let r;
+    try { r = await api("GET", "/api/alerts"); } catch { return; }
+    const c = r.config;
+    const email = h("input", { type: "email", "data-field": "email", value: c.email || "", placeholder: "you@example.com", autocomplete: "off" });
+    const hook = h("input", { type: "text", "data-field": "webhook", placeholder: r.hasWebhook ? "Saved (leave empty to keep)" : "https://…", spellcheck: "false", autocomplete: "off", class: "mono" });
+    const format = h("select", {}, [["discord", "Discord"], ["slack", "Slack"], ["ntfy", "ntfy"], ["json", "Other (JSON)"]].map(([v, l]) => h("option", { value: v }, l)));
+    format.value = c.format || "discord";
+    hook.addEventListener("input", () => {
+      const v = hook.value;
+      if (v.includes("discord")) format.value = "discord"; else if (v.includes("slack.com")) format.value = "slack"; else if (v.includes("ntfy")) format.value = "ntfy";
+    });
+    const drop = h("input", { type: "checkbox" });
+    const boxes = kinds.map(([k, label]) => [k, h("input", { type: "checkbox", checked: !!c.events[k] }), label]);
+    const save = h("button", { class: "btn primary", type: "submit" }, "Save");
+    const test = h("button", { class: "btn", type: "button" }, "Send a test alert");
+    const form = h("form", { novalidate: true },
+      field("Email alerts to", email, r.mailReady ? "Leave empty for none." : "Needs the mail server under Email below."),
+      h("div", { class: "two" }, field("Webhook", hook, "From Discord, Slack, ntfy or anything that accepts a web request. Stored encrypted."), field("Kind", format)),
+      r.hasWebhook ? h("label", { class: "pick" }, drop, h("span", {}, "Remove the saved webhook")) : null,
+      h("div", { class: "field" }, h("span", {}, "Tell me when"), h("div", { class: "checks" }, boxes.map(([, el, label]) => h("label", { class: "pick" }, el, h("span", {}, label))))),
+      h("div", { class: "actions" }, save, test));
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearErrors(form);
+      busy(save, true, "Saving…");
+      try {
+        await api("PUT", "/api/alerts", { email: email.value.trim(), webhook: hook.value.trim(), keepWebhook: !drop.checked, format: format.value,
+          events: Object.fromEntries(boxes.map(([k, el]) => [k, el.checked])) });
+        toast("Alerts saved.");
+        load();
+      } catch (e) { busy(save, false); showError(form, e); }
+    });
+    test.addEventListener("click", async () => {
+      busy(test, true, "Sending…");
+      try { await api("POST", "/api/alerts/test", {}); toast("Test alert sent."); } catch (e) { toast(capitalise(e.message), "error"); }
+      busy(test, false);
+    });
+    box.replaceChildren(form);
+  };
+  load();
+  return box;
+}
+
+function updatesEditor() {
+  const box = h("div", {});
+  const load = async (data) => {
+    let u = data;
+    if (!u) { try { u = await api("GET", "/api/update"); } catch { return; } }
+    const sw = h("input", { type: "checkbox", checked: !u.off });
+    sw.addEventListener("change", async () => {
+      try { load(await api("PUT", "/api/update", { off: !sw.checked })); toast(sw.checked ? "Update checks are on." : "Update checks are off."); }
+      catch (e) { sw.checked = !sw.checked; toast(e.message, "error"); }
+    });
+    box.replaceChildren(
+      h("label", { class: "switch" }, sw, h("span", {}, h("b", {}, "Check for new versions once a day"),
+        h("small", {}, "Asks GitHub for the newest version number. Nothing about this server is sent."))),
+      h("p", { class: "muted" }, `This server runs RyProx ${u.current}. `,
+        u.available ? h("b", {}, `${u.latest} is available: run the installer again to update.`) : u.latest ? "That is the newest version." : u.off ? "" : "Not checked yet."));
+  };
+  load();
+  return box;
 }

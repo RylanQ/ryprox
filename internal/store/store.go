@@ -206,6 +206,19 @@ CREATE TABLE certificates (
 	updated_at INTEGER NOT NULL
 );
 `,
+	// 8: share links for guests
+	`
+CREATE TABLE shares (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	route_id      INTEGER NOT NULL,
+	token_hash    TEXT    NOT NULL UNIQUE,
+	label         TEXT    NOT NULL DEFAULT '',
+	password_hash TEXT    NOT NULL DEFAULT '',
+	expires_at    INTEGER NOT NULL,
+	created_by    TEXT    NOT NULL DEFAULT '',
+	created_at    INTEGER NOT NULL
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

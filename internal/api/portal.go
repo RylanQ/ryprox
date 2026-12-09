@@ -170,6 +170,10 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request, route *store.
 	rl := realm{route.Hostname}
 	u, sess := s.sessionFor(r, rl)
 	if u == nil || !route.Config.Access.Allows(u.ID) {
+		// Someone without an account (or without access) may hold a share link.
+		if guest, still, ok := s.shareGuest(r, route); ok {
+			return guest, still, true
+		}
 		page, title, msg, code := "login", "Sign-in needed", "This site is private. Open it in a browser to sign in.", http.StatusUnauthorized
 		if u != nil {
 			page, title, msg, code = "denied", "No access", "Your account hasn't been given access to this site.", http.StatusForbidden
@@ -298,7 +302,10 @@ func (s *Server) sitePortal(w http.ResponseWriter, r *http.Request, route *store
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == proxy.PortalPrefix+"callback":
 			s.handleCallback(w, r, route)
+		case (r.Method == http.MethodGet || r.Method == http.MethodPost) && r.URL.Path == sharePath:
+			s.handleShare(w, r, route)
 		case r.Method == http.MethodGet && r.URL.Path == proxy.PortalPrefix+"logout":
+			http.SetCookie(w, &http.Cookie{Name: "__Host-" + shareCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 			rl := realm{route.Hostname}
 			if u, sess := s.sessionFor(r, rl); u != nil {
 				_ = s.Store.DeleteSession(r.Context(), u.ID, sess.ID)

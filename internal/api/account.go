@@ -190,6 +190,8 @@ func (s *Server) loginPassword(w http.ResponseWriter, r *http.Request, rl realm)
 		return
 	}
 	if ok, wait := s.limiter.Begin(userKey); !ok {
+		s.alert(r, alertLockout, userKey, "Repeated failed sign-ins",
+			"Sign-in for one account is paused after repeated failures. The last attempt came from "+clientIP(r)+".")
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many failed attempts; try again in %s", wait.Round(time.Second)))
 		return
 	}
@@ -333,6 +335,9 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, u *store.Us
 		return nil, false
 	}
 	s.audit(r, u.Username, "login", "signed in to "+where+" with "+method)
+	if u.Role == store.RoleAdmin {
+		s.alert(r, alertSignIn, "", "Admin sign-in: "+u.Username, u.Username+" signed in to "+where+" with "+method+" from "+clientIP(r)+".")
+	}
 	return map[string]any{"ok": true}, true
 }
 

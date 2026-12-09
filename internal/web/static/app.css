@@ -310,3 +310,13 @@ pre.secret { white-space: pre-wrap; margin: .4rem 0; }
 .table.compact td.path { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
 .recent { max-height: 32rem; overflow-y: auto; }
 @media (max-width: 640px) { .two.even { grid-template-columns: 1fr; } }
+
+/* setup checker, share links, alerts */
+.table.check td { vertical-align: top; }
+.check-text { font-size: .85rem; color: var(--muted); margin-top: .25rem; max-width: 18rem; }
+.update-note { display: block; margin-bottom: .6rem; font-size: .85rem; font-weight: 600; }
+.checks { display: grid; gap: .35rem; margin-top: .35rem; }
+dialog.wide { width: min(40rem, calc(100vw - 2rem)); }
+.inset { border: 1px solid var(--line); border-radius: var(--radius-s); padding: .8rem 1rem; margin-top: 1rem; }
+.share-item { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .55rem 0; border-bottom: 1px solid var(--line); font-size: .92rem; }
+.share-item:last-child { border-bottom: 0; }

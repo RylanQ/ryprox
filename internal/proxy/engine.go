@@ -557,7 +557,8 @@ func (lr *liveRoute) rewrite(pr *httputil.ProxyRequest) {
 	// headers are removed (so "Connection: X-Ryprox-User" can't drop it) and
 	// after header rules (so a rule can't overwrite it).
 	pr.Out.Header.Del(UserHeader)
-	if user, ok := pr.In.Context().Value(userKey{}).(string); ok {
+	// A guest using a share link has no account: the backend gets no name.
+	if user, ok := pr.In.Context().Value(userKey{}).(string); ok && !strings.HasPrefix(user, GuestPrefix) {
 		pr.Out.Header.Set(UserHeader, user)
 	}
 }
@@ -768,6 +769,39 @@ func isUpgrade(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// GuestPrefix starts the name Authorize returns for a share-link visitor.
+// Usernames can't contain a colon, so it never collides with an account.
+const GuestPrefix = "share:"
+
+// WriteFormPage writes a small page with one button that posts to action
+// on the same site, with the hidden fields given and, if askPassword is
+// set, a password box named "password".
+func WriteFormPage(w http.ResponseWriter, code int, title, msg, action string, hidden map[string]string, askPassword bool, button string) {
+	var f strings.Builder
+	f.WriteString(`<form method="post" action="` + html.EscapeString(action) + `">`)
+	for k, v := range hidden {
+		f.WriteString(`<input type="hidden" name="` + html.EscapeString(k) + `" value="` + html.EscapeString(v) + `">`)
+	}
+	if askPassword {
+		f.WriteString(`<p><input type="password" name="password" placeholder="Password" aria-label="Password" autofocus required></p>`)
+	}
+	f.WriteString(`<p><button type="submit">` + html.EscapeString(button) + `</button></p></form>`)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.WriteHeader(code)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>%s</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f6f7f9;color:#1d2433}
+main{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:.5rem 0}p{color:#5b6475}
+input{font:inherit;padding:.55rem .7rem;border:1px solid #c3c8d2;border-radius:.5rem;width:16rem;max-width:100%%}
+button{font:inherit;font-weight:600;padding:.6rem 1.4rem;border:0;border-radius:.5rem;background:#1f3a52;color:#fff;cursor:pointer}
+@media(prefers-color-scheme:dark){body{background:#12161d;color:#e6e9ef}p{color:#9aa3b2}input{background:#1b2230;color:inherit;border-color:#3a4354}}</style></head>
+<body><main><h1>%s</h1><p>%s</p>%s</main></body></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg), f.String())
 }
 
 // WritePage writes a small, self-contained error page.

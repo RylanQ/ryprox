@@ -104,7 +104,7 @@ func Run(ctx context.Context, o Options) error {
 
 	bouncer := crowdsec.New(log)
 	defer bouncer.Close()
-	adm := &api.Server{Store: st, Engine: engine, Box: box, Log: log, UI: o.UI, HTTPSPort: portOf(o.HTTPSAddr), CrowdSec: bouncer,
+	adm := &api.Server{Store: st, Engine: engine, Box: box, Log: log, UI: o.UI, HTTPSPort: portOf(o.HTTPSAddr), HTTPPort: portOf(o.HTTPAddr), CrowdSec: bouncer,
 		DataDir: o.DataDir, Follower: follower}
 	cm := certs.New(filepath.Join(o.DataDir, "certs"), func(host string) bool {
 		if set := adm.Settings(); host != "" && (host == set.AdminHostname || host == set.AuthHostname) {
@@ -162,7 +162,10 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	// Public HTTP: Let's Encrypt challenges, HTTPS redirects, and plain-HTTP routes.
-	httpHandler := cm.HTTPHandler(bouncer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// realIP runs first, so bans, rules and limits see the visitor's own
+	// address when a trusted proxy such as Cloudflare is in front.
+	guard := func(h http.Handler) http.Handler { return adm.RealIP(bouncer.Middleware(adm.PingHandler(h), deny)) }
+	httpHandler := cm.HTTPHandler(guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := proxy.NormalizeHost(r.Host)
 		set := adm.Settings()
 		ownDomain := host != "" && (host == set.AdminHostname || host == set.AuthHostname)
@@ -171,7 +174,7 @@ func Run(ctx context.Context, o Options) error {
 			return
 		}
 		engine.ServeHTTP(w, r)
-	}), deny))
+	})))
 	if follower != nil {
 		// The primary gets the certificates; Let's Encrypt may check any
 		// server behind the name, so pass its challenges on to the primary.
@@ -179,7 +182,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	// Public HTTPS: RyProx's own domains (dashboard, sign-in), else routes.
-	httpsHandler := bouncer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpsHandler := guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := proxy.NormalizeHost(r.Host)
 		set := adm.Settings()
 		switch {
@@ -190,7 +193,7 @@ func Run(ctx context.Context, o Options) error {
 		default:
 			engine.ServeHTTP(w, r)
 		}
-	}), deny)
+	}))
 
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", health.Handler())
@@ -262,6 +265,8 @@ func Run(ctx context.Context, o Options) error {
 		}
 		o.Ready(adminURL, setupCode)
 	}
+
+	go adm.Watch(ctx)
 
 	// Housekeeping.
 	tick := time.NewTicker(10 * time.Minute)

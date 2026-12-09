@@ -12,7 +12,7 @@ On a Linux server with ports 80 and 443 open and DNS for your domains pointing a
 curl -fsSL https://raw.githubusercontent.com/RylanQ/ryprox/main/install.sh | sudo bash
 ```
 
-The script installs RyProx with Docker or as a systemd service, sets up HTTPS, and prints a one-time setup code. Run it again to update. `--help` lists options for unattended installs.
+The script installs RyProx with Docker or as a systemd service, sets up HTTPS, and prints a one-time setup code. With `--docker` on a server that has no Docker yet, it offers to install Docker first. Run it again to update. `--help` lists options for unattended installs.
 
 To run it yourself instead:
 

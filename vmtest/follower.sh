@@ -24,7 +24,7 @@ if [ "${FOLLOWER_MODE:-}" = diag ]; then
 fi
 k=""; [ "$STAGING" = yes ] && k=-k
 for i in $(seq 1 120); do
-  curl -fsS $k "https://handoff.$BASE/$SECRET/follow.env" -o follow.env && break
+  curl -fsS $k "https://handoff$NAME_SUFFIX.$BASE/$SECRET/follow.env" -o follow.env && break
   sleep 15
 done
 [ -s follow.env ] || { say "FAIL  could not fetch the hand-over file from the primary"; exit 1; }

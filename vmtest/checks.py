@@ -6,7 +6,8 @@ STAGING = os.environ.get("STAGING") == "yes"
 A = "http://127.0.0.1:8081"
 RES = f"pub/{SECRET}/results.txt"
 CREDS = "creds.json"
-H = {n: f"{n}.{BASE}" for n in ("login", "pub", "app", "handoff", "home", "blocked")}
+SUFFIX = os.environ.get("NAME_SUFFIX", "")  # fresh names avoid Let's Encrypt's limit of 5 certificates a week per name
+H = {n: f"{n}{SUFFIX}.{BASE}" for n in ("login", "pub", "app", "handoff", "home", "blocked", "nl")}
 
 
 def say(line):
@@ -221,8 +222,8 @@ def primary():
     _, g = api("GET", "/api/geo")
     c, b = api("PUT", "/api/geo", {"url": g.get("dbip", "")})
     check("country database downloads from DB-IP", c == 200 and b.get("status", {}).get("loaded") is True, b)
-    c, b = add_route("nl." + BASE, f"http://{GW}:9000", extra={"rules": {"mode": "allow", "countries": ["AQ"]}})
-    ok, detail = wait_https("nl." + BASE, "/", "be opened from your network", 240)
+    c, b = add_route(H["nl"], f"http://{GW}:9000", extra={"rules": {"mode": "allow", "countries": ["AQ"]}})
+    ok, detail = wait_https(H["nl"], "/", "be opened from your network", 240)
     check("country allow-list refuses a visitor who is not on it", ok, detail)
     up = {}
     for _ in range(12):

@@ -13,4 +13,5 @@ if [ "${PEER_MODE:-}" = diag ]; then
   echo "started: $(docker inspect ryprox --format '{{.State.StartedAt}}') restarts=$(docker inspect ryprox --format '{{.RestartCount}}')" >> "$R"
   exit 0
 fi
+export NAME_SUFFIX
 MYIP=$(hostname -I | awk '{print $1}') GW=$(docker inspect ryprox --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}') python3 src/vmtest/checks.py peer

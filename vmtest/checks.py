@@ -140,6 +140,9 @@ def primary():
     ok, detail = wait_https(H["pub"], f"/{SECRET}/results.txt", "run started", 300)
     check("public site over HTTPS with a certificate from Let's Encrypt" + (" (test certificate)" if STAGING else ", verified like a browser would"), c == 201 and ok and "Let's Encrypt" in detail or (ok and STAGING), detail)
     say("      certificate issuer: " + detail)
+    if not ok:
+        lg = subprocess.run("docker logs ryprox 2>&1 | grep -iE 'certificate|acme|challenge' | cut -c1-420 | head -8", shell=True, capture_output=True, text=True).stdout
+        say("      certificate log: " + lg.replace("\n", " | "))
     ok, detail = wait_https(H["login"], "/.ryprox/login", "<", 240)
     check("sign-in page has its certificate", ok, detail)
     c, _, hd = call(opener(http.cookiejar.CookieJar()), "GET", f"http://{H['login']}/.ryprox/login")

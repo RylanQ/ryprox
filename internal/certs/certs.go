@@ -310,6 +310,11 @@ func (c *Manager) recordError(host string, err error) {
 	if he.next.IsZero() {
 		he.next = time.Now().Add(retryDelays[0])
 	}
+	// When the certificate authority says "too many requests", asking again
+	// sooner than it allows only adds to the count.
+	if wait, limited := rateLimited(err); limited && time.Now().Add(wait).After(he.next) {
+		he.next = time.Now().Add(wait)
+	}
 	he.msg, he.at = err.Error(), time.Now()
 	c.errs[host] = he
 }
@@ -318,6 +323,20 @@ func (c *Manager) clearError(host string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.errs, host)
+}
+
+// rateLimited reports whether err is the certificate authority refusing
+// because of a rate limit, and how long to wait: what it asked for, or an
+// hour if it didn't say.
+func rateLimited(err error) (time.Duration, bool) {
+	var ae *acme.Error
+	if !errors.As(err, &ae) || !strings.HasSuffix(ae.ProblemType, ":rateLimited") {
+		return 0, false
+	}
+	if d, ok := acme.RateLimit(ae); ok && d > 0 {
+		return min(d+time.Minute, 7*24*time.Hour), true
+	}
+	return time.Hour, true
 }
 
 // RetryFailed asks again for certificates that failed, each after a growing
@@ -335,6 +354,7 @@ func (c *Manager) RetryFailed(now time.Time) []string {
 		}
 		he.tries++
 		he.next = now.Add(retryDelays[min(he.tries, len(retryDelays)-1)])
+		// The next failure pushes this back further if it is a rate limit.
 		c.errs[host] = he
 		due = append(due, host)
 	}

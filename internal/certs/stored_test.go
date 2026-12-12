@@ -12,14 +12,18 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/acme"
 
 	"github.com/rylanq/ryprox/internal/store"
 )
@@ -205,4 +209,27 @@ func TestFailedCertificatesAreRetried(t *testing.T) {
 		t.Fatalf("a follower asked for a certificate: %v", got)
 	}
 
+}
+
+func TestRateLimitedCertificatesWait(t *testing.T) {
+	m := New(t.TempDir(), func(string) bool { return true }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Configure(store.Settings{TLSMode: store.TLSModeOff})
+	limit := &acme.Error{StatusCode: 429, ProblemType: "urn:ietf:params:acme:error:rateLimited",
+		Detail: "too many certificates (5) already issued for this exact set of identifiers", Header: http.Header{"Retry-After": {"7200"}}}
+	m.recordError("a.example.com", fmt.Errorf("acme/autocert: %w", limit))
+	m.recordError("b.example.com", &acme.Error{StatusCode: 429, ProblemType: "urn:ietf:params:acme:error:rateLimited"})
+	m.recordError("c.example.com", &acme.Error{StatusCode: 403, ProblemType: "urn:ietf:params:acme:error:unauthorized"})
+	now := time.Now()
+	if got := m.RetryFailed(now.Add(30 * time.Minute)); len(got) != 1 || got[0] != "c.example.com" {
+		t.Fatalf("after 30 minutes only the ordinary failure should be retried: %v", got)
+	}
+	if got := m.RetryFailed(now.Add(61*time.Minute + time.Second)); !slices.Contains(got, "b.example.com") || slices.Contains(got, "a.example.com") {
+		t.Fatalf("without a stated wait, a rate-limited name waits an hour: %v", got)
+	}
+	if got := m.RetryFailed(now.Add(119 * time.Minute)); slices.Contains(got, "a.example.com") {
+		t.Fatalf("retried before the time the certificate authority gave: %v", got)
+	}
+	if got := m.RetryFailed(now.Add(122 * time.Minute)); !slices.Contains(got, "a.example.com") {
+		t.Fatalf("not retried after the stated wait: %v", got)
+	}
 }

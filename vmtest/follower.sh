@@ -15,14 +15,11 @@ pgrep -f "http.server 9000" >/dev/null || (cd pub && nohup python3 -m http.serve
 . src/vmtest/config
 if [ "${FOLLOWER_MODE:-}" = diag ]; then
   say "--- diag $(date -u +%T)"
-  say "listening: $(ss -ltn | grep -E ':(80|443|9000) ' | tr -s ' ' | cut -c1-60 | tr '\n' '|')"
-  say "docker port: $(docker port ryprox | tr '\n' '|')"
-  say "docker ps: $(docker ps -a --format '{{.Names}}:{{.Status}}' | tr '\n' ' ')"
-  say "ufw: $(ufw status | head -14 | tr -s ' ' | tr '\n' '|')"
-  say "local https: $(curl -sk -o /dev/null -w '%{http_code}' --resolve "pub.$BASE:443:127.0.0.1" "https://pub.$BASE/$SECRET/results.txt" 2>&1)"
-  say "own ip https: $(curl -sk -o /dev/null -w '%{http_code}' --resolve "pub.$BASE:443:$(hostname -I | awk '{print $1}')" "https://pub.$BASE/$SECRET/results.txt" 2>&1 | tail -c 80)"
-  say "iptables 443: $(iptables -S 2>/dev/null | grep -E 'dport 443|REJECT' | head -5 | tr '\n' '|') nat: $(iptables -t nat -S 2>/dev/null | grep -E '443' | head -3 | tr '\n' '|')"
-  say "ryprox log: $(docker logs --tail 12 ryprox 2>&1 | cut -c1-220 | tr '\n' '|')"
+  . ./follow.env
+  bash -x install.sh --native --yes --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" > trace.log 2>&1
+  say "installer exit: $?"
+  say "trace tail: $(grep -v 'RYPROX_FOLLOW_TOKEN\|follow-token' trace.log | tail -14 | cut -c1-200 | tr '\n' '|')"
+  say "ufw: $(ufw status | head -12 | tr -s ' ' | tr '\n' '|')"
   exit 0
 fi
 k=""; [ "$STAGING" = yes ] && k=-k

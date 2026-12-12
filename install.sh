@@ -155,6 +155,21 @@ latest_version() {
 }
 if [ -z "$VERSION" ]; then VERSION=$(latest_version || true); fi
 
+# open_firewall lets web traffic through the server's own firewall, if one is on.
+open_firewall() {
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if confirm "  Allow ports 80 and 443 through the ufw firewall?" y; then
+      run ufw allow 80/tcp >/dev/null && run ufw allow 443/tcp >/dev/null && ok "Firewall opened for 80 and 443"
+    fi
+  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    if confirm "  Allow ports 80 and 443 through firewalld?" y; then
+      run firewall-cmd --permanent --add-service=http --add-service=https >/dev/null
+      run firewall-cmd --reload >/dev/null
+      ok "Firewall opened for 80 and 443"
+    fi
+  fi
+}
+
 # get_docker installs Docker with Docker's own installer when it's missing.
 get_docker() {
   if command -v docker >/dev/null; then
@@ -284,18 +299,7 @@ if [ -z "$EXISTING" ] && [ -z "$FOLLOW" ]; then
     fi
   fi
 
-  # Firewall.
-  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-    if confirm "  Allow ports 80 and 443 through the ufw firewall?" y; then
-      run ufw allow 80/tcp >/dev/null && run ufw allow 443/tcp >/dev/null && ok "Firewall opened for 80 and 443"
-    fi
-  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-    if confirm "  Allow ports 80 and 443 through firewalld?" y; then
-      run firewall-cmd --permanent --add-service=http --add-service=https >/dev/null
-      run firewall-cmd --reload >/dev/null
-      ok "Firewall opened for 80 and 443"
-    fi
-  fi
+  open_firewall
 
   step "Ready to install"
   say "  Method:     $([ "$METHOD" = docker ] && echo Docker || echo 'system service')"
@@ -305,6 +309,8 @@ if [ -z "$EXISTING" ] && [ -z "$FOLLOW" ]; then
   say "  HTTPS:      $([ -n "$EMAIL" ] && { [ "$STAGING" = yes ] && echo "automatic (test certificates)" || echo automatic; } || echo 'off for now (turn on in Settings)')"
   confirm "  Install now?" y || die "cancelled; nothing was changed."
 fi
+# A follower skips the questions above but still needs its ports open.
+if [ -z "$EXISTING" ] && [ -n "$FOLLOW" ]; then open_firewall; fi
 
 INIT_ARGS=()
 if [ -n "$EMAIL" ]; then
@@ -376,8 +382,11 @@ install_docker() {
 install_native() {
   step "Installing as a system service"
   local tmp name url
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  # WORKDIR is global: the clean-up runs when the script exits, after this
+  # function's own variables are gone.
+  WORKDIR=$(mktemp -d)
+  tmp=$WORKDIR
+  trap 'rm -rf "$WORKDIR"' EXIT
   name="ryprox_${VERSION}_linux_${ARCH}"
   url="https://github.com/$REPO/releases/download/$VERSION"
   run curl -fsSL --max-time 120 -o "$tmp/$name.tar.gz" "$url/$name.tar.gz"

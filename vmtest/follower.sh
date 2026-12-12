@@ -31,9 +31,9 @@ done
 . ./follow.env
 mkdir -p home && echo "hello from the second server" > home/index.html
 pgrep -f "http.server 9002" >/dev/null || (cd home && nohup python3 -m http.server 9002 --bind 127.0.0.1 >/dev/null 2>&1 &)
-curl -fsSL https://github.com/RylanQ/ryprox/releases/latest/download/install.sh -o install.sh
+curl -fsSL "https://raw.githubusercontent.com/RylanQ/ryprox/$INSTALLER_REF/install.sh" -o install.sh
 say "Docker on this server: $(command -v docker || echo none) (installing RyProx as a system service)"
-bash install.sh --native --yes --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" > install.log 2>&1
+bash install.sh --native --yes --version v0.2.0 --follow "$FOLLOW_URL" --follow-token "$FOLLOW_TOKEN" > install.log 2>&1
 say "follower install exit $?: $(grep -E 'Error|✓' install.log | tail -4 | tr '\n' ' ')"
 BIN=$(command -v ryprox || echo /usr/local/bin/ryprox)
 systemctl stop ryprox-connect 2>/dev/null; systemctl reset-failed ryprox-connect 2>/dev/null

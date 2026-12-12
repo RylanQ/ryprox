@@ -2,6 +2,7 @@
 # Fresh install of RyProx with the real installer, then the checks.
 set -u
 cd /root/vmtest
+. src/vmtest/config
 # Use public resolvers: the provider's resolver may remember that the test
 # names did not exist a few minutes ago.
 rm -f /etc/systemd/resolved.conf.d/vmtest.conf
@@ -24,11 +25,11 @@ done
 say "PASS  DNS points at this server"
 
 docker rm -f ryprox ryprox-guacd >/dev/null 2>&1; docker volume rm ryprox-data >/dev/null 2>&1
-curl -fsSL https://github.com/RylanQ/ryprox/releases/latest/download/install.sh -o install.sh
+curl -fsSL "https://raw.githubusercontent.com/RylanQ/ryprox/$INSTALLER_REF/install.sh" -o install.sh
 say "Docker before the installer: $(command -v docker || echo none)"
 stg=--no-staging; [ "$STAGING" = yes ] && stg=--staging
 start=$(date +%s)
-bash install.sh --docker --yes --signin-domain "login.$BASE" --email "$EMAIL" $stg --remote-desktop --publish 9100 > install.log 2>&1
+bash install.sh --docker --yes --version edge --signin-domain "login.$BASE" --email "$EMAIL" $stg --remote-desktop --publish 9100 > install.log 2>&1
 code=$?
 if [ $code = 0 ]; then say "PASS  installer finished in $(( $(date +%s) - start ))s"; else say "FAIL  installer exit $code: $(tail -3 install.log | tr '\n' ' ')"; exit 1; fi
 say "containers: $(docker ps --format '{{.Names}}={{.Image}}' | tr '\n' ' ')"

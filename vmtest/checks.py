@@ -131,7 +131,7 @@ def primary():
             hd.cookiejar.save(ignore_discard=True)
     _, state = api("GET", "/api/state")
     images = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
-    check("installer picked the newest release (" + str(state.get("version")) + ") and set up remote desktop support", bool(re.match(r"^v\d+\.\d+\.\d+$", str(state.get("version")))) and "ryprox-guacd" in images, (state.get("version"), images))
+    check("installed version (" + str(state.get("version")) + ") with remote desktop support", bool(re.match(r"^(v\d+\.\d+\.\d+|edge)$", str(state.get("version")))) and "ryprox-guacd" in images, (state.get("version"), images))
     c, st = api("GET", "/api/settings")
     check("installer options were applied (HTTPS on, sign-in domain set)", c == 200 and st.get("tlsMode") == "acme" and st.get("authHostname") == H["login"] and st.get("acmeStaging") == STAGING, st)
 

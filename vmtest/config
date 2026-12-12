@@ -1,7 +1,7 @@
 # Bump a number to make the test servers run that step again.
 STAGING=no
 RUN_PRIMARY=6
-RUN_PEER=4
+RUN_PEER=5
 RUN_FOLLOWER=3
 FOLLOWER_MODE=
-PEER_MODE=
+PEER_MODE=diag

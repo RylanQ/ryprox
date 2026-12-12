@@ -163,3 +163,46 @@ func TestDNSProviders(t *testing.T) {
 		t.Error("unknown provider accepted")
 	}
 }
+
+func TestFailedCertificatesAreRetried(t *testing.T) {
+	m := New(t.TempDir(), func(string) bool { return true }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Configure(store.Settings{TLSMode: store.TLSModeOff})
+	start := time.Now()
+	m.recordError("app.example.com", context.DeadlineExceeded)
+	m.recordError("app.example.com", context.DeadlineExceeded) // more failed visits don't reset the schedule
+	if got := m.RetryFailed(start.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("retried too early: %v", got)
+	}
+	at := start.Add(2*time.Minute + time.Second)
+	var gaps []time.Duration
+	for range 6 {
+		if got := m.RetryFailed(at); len(got) != 1 || got[0] != "app.example.com" {
+			t.Fatalf("not retried at %v: %v", at.Sub(start), got)
+		}
+		if got := m.RetryFailed(at.Add(time.Minute)); len(got) != 0 {
+			t.Fatalf("retried twice in a row: %v", got)
+		}
+		m.mu.RLock()
+		gap := m.errs["app.example.com"].next.Sub(at)
+		m.mu.RUnlock()
+		gaps = append(gaps, gap)
+		at = at.Add(gap)
+	}
+	// Delays grow and settle at an hour: at most five tries in the first hour.
+	want := []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour, time.Hour}
+	for i := range want {
+		if gaps[i] != want[i] {
+			t.Fatalf("delays: %v, want %v", gaps, want)
+		}
+	}
+	m.clearError("app.example.com")
+	if got := m.RetryFailed(at.Add(24 * time.Hour)); len(got) != 0 {
+		t.Fatalf("retried after success: %v", got)
+	}
+	m.SetFollower(true)
+	m.recordError("b.example.com", context.DeadlineExceeded)
+	if got := m.RetryFailed(time.Now().Add(time.Hour)); len(got) != 0 {
+		t.Fatalf("a follower asked for a certificate: %v", got)
+	}
+
+}

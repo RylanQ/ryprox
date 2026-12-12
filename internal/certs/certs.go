@@ -141,9 +141,15 @@ func (c *Manager) Reload() {
 }
 
 type hostError struct {
-	msg string
-	at  time.Time
+	msg   string
+	at    time.Time
+	tries int       // background retries so far
+	next  time.Time // when to try again
 }
+
+// retryDelays space out background retries after a failed request. Let's
+// Encrypt allows five failed checks per name an hour, so they stay under it.
+var retryDelays = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour}
 
 // New returns a manager storing certificates under dir. allowed decides
 // which hostnames may get certificates; anything else is refused, so
@@ -300,13 +306,57 @@ func (c *Manager) HTTPHandler(fallback http.Handler) http.Handler {
 func (c *Manager) recordError(host string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.errs[host] = hostError{msg: err.Error(), at: time.Now()}
+	he := c.errs[host]
+	if he.next.IsZero() {
+		he.next = time.Now().Add(retryDelays[0])
+	}
+	he.msg, he.at = err.Error(), time.Now()
+	c.errs[host] = he
 }
 
 func (c *Manager) clearError(host string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.errs, host)
+}
+
+// RetryFailed asks again for certificates that failed, each after a growing
+// delay, so a failure at startup heals without anyone having to open the
+// site. It returns the hosts it retried.
+func (c *Manager) RetryFailed(now time.Time) []string {
+	if c.isFollower() {
+		return nil
+	}
+	var due []string
+	c.mu.Lock()
+	for host, he := range c.errs {
+		if c.pending[host] || now.Before(he.next) {
+			continue
+		}
+		he.tries++
+		he.next = now.Add(retryDelays[min(he.tries, len(retryDelays)-1)])
+		c.errs[host] = he
+		due = append(due, host)
+	}
+	c.mu.Unlock()
+	for _, host := range due {
+		c.Obtain(host)
+	}
+	return due
+}
+
+// RetryLoop runs RetryFailed until ctx ends.
+func (c *Manager) RetryLoop(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			c.RetryFailed(now)
+		}
+	}
 }
 
 // Obtain requests a certificate for host in the background, so it's ready

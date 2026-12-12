@@ -267,6 +267,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	go adm.Watch(ctx)
+	go cm.RetryLoop(ctx)
 
 	// Housekeeping.
 	tick := time.NewTicker(10 * time.Minute)
